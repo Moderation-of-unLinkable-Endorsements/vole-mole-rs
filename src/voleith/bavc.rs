@@ -244,6 +244,8 @@ pub fn verify(iv: Block, opening: &[u8], delta: &[u8; 16]) -> Option<VerifierCom
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
 
     fn inv(i: usize) -> usize {
         let mut j = i;
