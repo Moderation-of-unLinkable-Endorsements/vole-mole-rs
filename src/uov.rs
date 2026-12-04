@@ -22,6 +22,7 @@
 
 use aes::Aes128;
 use aes::cipher::{Array, BlockCipherEncrypt, KeyInit, consts::U16};
+use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
 
 /// Number of variables (preimage length).
 pub const N: usize = 119;
@@ -325,10 +326,10 @@ const R_HI: [u8; 16] = {
     t
 };
 
-/// 0xff if x == 0, else 0x00, in constant time.
+/// 0xff if `c` is set, else 0x00.
 #[inline(always)]
-fn ct_is_zero(x: u8) -> u8 {
-    ((x as u32).wrapping_sub(1) >> 8) as u8
+fn mask(c: Choice) -> u8 {
+    u8::conditional_select(&0, &0xff, c)
 }
 
 /// Vector operations on 16-byte chunks of GF(256) elements.
@@ -820,7 +821,7 @@ fn solve<B: Backend>(l: &[u8; O * M], rhs: &[u8; M]) -> Option<[u8; O]> {
         row[O] = rhs[j];
     }
 
-    let mut ok = 0xffu8;
+    let mut ok = Choice::from(1);
     for i in 0..M {
         let t0 = i / 16;
         let mut ai = [B::zero(); 3];
@@ -829,15 +830,15 @@ fn solve<B: Backend>(l: &[u8; O * M], rhs: &[u8; M]) -> Option<[u8; O]> {
         }
         let mut pivot = rows[i][i];
         for j in i + 1..M {
-            let m = ct_is_zero(pivot);
-            pivot ^= m & rows[j][i];
-            let mv = B::splat(m);
+            let is_zero = pivot.ct_eq(&0);
+            pivot.conditional_assign(&rows[j][i], is_zero);
+            let mv = B::splat(mask(is_zero));
             for t in t0..3 {
                 let aj = unsafe { B::load(rows[j].as_ptr().add(16 * t)) };
                 ai[t] = B::xor(ai[t], B::and(mv, aj));
             }
         }
-        ok &= !ct_is_zero(pivot);
+        ok &= !pivot.ct_eq(&0);
         let inv = B::sc(gf_inv::<B>(pivot));
         for t in t0..3 {
             ai[t] = B::mul(ai[t], inv);
@@ -873,7 +874,8 @@ fn solve<B: Backend>(l: &[u8; O * M], rhs: &[u8; M]) -> Option<[u8; O]> {
         }
     }
 
-    if ok == 0xff { Some(x[..O].try_into().unwrap()) } else { None }
+    // Whether L is singular is not secret (see derive_preimage).
+    if bool::from(ok) { Some(x[..O].try_into().unwrap()) } else { None }
 }
 
 fn derive_preimage<B: Backend>(sk: &SecretKey, target: &Target) -> Result<Preimage, Error> {

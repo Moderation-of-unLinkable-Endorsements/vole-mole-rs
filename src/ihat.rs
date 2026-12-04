@@ -25,6 +25,7 @@ use crate::voleith::hash::Shake128;
 use crate::voleith::params::QS_CHALLENGE_BYTES;
 use crate::voleith::qs::Qs;
 use crate::voleith::{self, Dst, Relation, make_dst};
+use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
 
 pub const VERSION: u8 = 0;
 const UNBOUND_VERSION: u8 = 1;
@@ -141,18 +142,10 @@ fn derive(nf_key: &NfKey, ctx_red: &Context) -> Nullifier {
 
 const SELECTOR_BYTES: usize = MAX_ANCHORS / 8;
 
-/// Constant-time equality mask: all ones if a == b.
-#[inline(always)]
-fn ct_eq_mask(a: usize, b: usize) -> usize {
-    let x = (a ^ b) as u64;
-    // (x | -x) has its top bit set iff x != 0.
-    let nz = (x | x.wrapping_neg()) >> 63;
-    (nz as usize).wrapping_sub(1)
-}
-
 fn encode_selector(b: &mut [u8], i: usize) {
     for u in 0..MAX_ANCHORS {
-        b[u / 8] |= (ct_eq_mask(u, i) & (1 << (u % 8))) as u8;
+        let eq = (u as u64).ct_eq(&(i as u64));
+        b[u / 8] |= u8::conditional_select(&0, &(1 << (u % 8)), eq);
     }
 }
 
@@ -480,16 +473,14 @@ impl<'a> AnchorSet<'a> {
 
     /// Index of the Anchor whose public map takes s to t, without branching on the index.
     fn find_issuer(&self, t: &Commitment, s: &Preimage) -> Result<usize, Error> {
-        let mut i = 0usize;
-        let mut found = 0usize;
+        let mut i = 0u64;
+        let mut found = Choice::from(0);
         for (u, pk) in self.keys.iter().enumerate() {
-            let tu = pk.eval(s);
-            let diff = t.iter().zip(&tu).fold(0u8, |d, (a, b)| d | (a ^ b));
-            let m = ct_eq_mask(diff as usize, 0);
-            i = (i & !m) | (u & m);
-            found |= m;
+            let eq = t.ct_eq(&pk.eval(s));
+            i.conditional_assign(&(u as u64), eq);
+            found |= eq;
         }
-        if found == 0 { Err(Error::InvalidToken) } else { Ok(i) }
+        if bool::from(found) { Ok(i as usize) } else { Err(Error::InvalidToken) }
     }
 }
 
