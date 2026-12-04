@@ -11,146 +11,9 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//! Spending credit from a token, and issuance of the token for the change.
 
-//! VOLE-ACT: anonymous credit tokens.
-
-use crate::circuit::keccak800::{
-    self, COMMITTED_STATES_BYTES, InputMap, OUTPUT_DEGREE, State, input_map, qs_byte, qs_input, qs_keccak,
-};
-use crate::circuit::uov::{Combination, qs_eval_combined_public_map};
-use crate::circuit::{add_bit_constraints, add_output_constraints};
-use crate::uov::{self, M, N, Preimage, PublicKey, SecretKey};
-use crate::voleith::block::Block;
-use crate::voleith::hash::Shake128;
-use crate::voleith::params::QS_CHALLENGE_BYTES;
-use crate::voleith::qs::Qs;
-use crate::voleith::{self, Dst, Relation, make_dst};
-
-pub const VERSION: u8 = 0;
-pub type Credits = u64;
-pub const CREDIT_BYTES: usize = 8;
-const CREDIT_BITS: usize = 64;
-pub const NF_BYTES: usize = 24;
-pub const CTX_BYTES: usize = 16;
-pub const COMMITMENT_BYTES: usize = 32;
-pub const SEED_BYTES: usize = 32;
-const R_BYTES: usize = 16;
-
-pub type Nullifier = [u8; NF_BYTES];
-pub type Context = [u8; CTX_BYTES];
-pub type Seed = [u8; SEED_BYTES];
-pub type Commitment = [u8; COMMITMENT_BYTES];
-pub type IssueResponse = Preimage;
-type Opening = [u8; R_BYTES];
-
-const COM_DST: Dst = make_dst(b"rata", VERSION, b'c', b'0');
-const ISSUE_PROOF_DST: Dst = make_dst(b"rata", VERSION, b'i', b'0');
-const ISSUE_SEED_DST: Dst = make_dst(b"rata", VERSION, b's', b'0');
-const SPEND_COMBINE_DST: Dst = make_dst(b"rata", VERSION, b'l', b'0');
-const SPEND_PROOF_DST: Dst = make_dst(b"rata", VERSION, b'p', b'0');
-const SPEND_SEED_DST: Dst = make_dst(b"rata", VERSION, b's', b'1');
-const TAG_DST: Dst = make_dst(b"rata", VERSION, b't', b'0');
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Error {
-    ZeroInitialCredit,
-    WrongIssuer,
-    InsufficientBalance,
-    ChangeOverflow,
-}
-
-impl core::fmt::Display for Error {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str(match self {
-            Error::ZeroInitialCredit => "VOLE-ACT: initial credit must be positive",
-            Error::WrongIssuer => "VOLE-ACT: token wasn't issued by this Issuer for this issuance context",
-            Error::InsufficientBalance => "VOLE-ACT: insufficient balance",
-            Error::ChangeOverflow => "VOLE-ACT: change exceeds the largest credit value",
-        })
-    }
-}
-
-impl std::error::Error for Error {}
-
-// ---------------------------------------------------------------------------------------------
-// Commitment and tag
-
-const COM_OFF_R: usize = 7;
-const COM_OFF_CTX: usize = COM_OFF_R + 25;
-const COM_OFF_T: usize = COM_OFF_CTX + CTX_BYTES;
-const COM_OFF_NF: usize = COM_OFF_T + CREDIT_BYTES;
-const TAG_OFF_C: usize = 7 + 25;
-const TAG_OFF_X: usize = TAG_OFF_C + COMMITMENT_BYTES;
-
-fn com_state(nf: &Nullifier, ctx_iss: &Context, t: Credits, r: &Opening) -> State {
-    let mut s = [0u8; 100];
-    s[..7].copy_from_slice(&COM_DST);
-    s[COM_OFF_R..][..R_BYTES].copy_from_slice(r);
-    s[COM_OFF_CTX..][..CTX_BYTES].copy_from_slice(ctx_iss);
-    s[COM_OFF_T..][..CREDIT_BYTES].copy_from_slice(&t.to_le_bytes());
-    s[COM_OFF_NF..][..NF_BYTES].copy_from_slice(nf);
-    s
-}
-
-fn tag_state(c: &Commitment, x: Credits) -> State {
-    let mut s = [0u8; 100];
-    s[..7].copy_from_slice(&TAG_DST);
-    s[TAG_OFF_C..][..COMMITMENT_BYTES].copy_from_slice(c);
-    s[TAG_OFF_X..][..CREDIT_BYTES].copy_from_slice(&x.to_le_bytes());
-    s
-}
-
-pub fn commit(nf: &Nullifier, ctx_iss: &Context, t: Credits, r: &Opening) -> Commitment {
-    keccak800::keccak_p800(com_state(nf, ctx_iss, t, r))[..COMMITMENT_BYTES].try_into().unwrap()
-}
-
-pub fn tag(c: &Commitment, x: Credits) -> uov::Target {
-    keccak800::keccak_p800(tag_state(c, x))[..M].try_into().unwrap()
-}
-
-// ---------------------------------------------------------------------------------------------
-// Issuance
-
-const ISSUE_WIT_OFF_R: usize = 0;
-const ISSUE_WIT_OFF_NF: usize = ISSUE_WIT_OFF_R + R_BYTES;
-const ISSUE_WIT_OFF_STATES: usize = ISSUE_WIT_OFF_NF + NF_BYTES;
-const ISSUE_WITNESS_BYTES: usize = ISSUE_WIT_OFF_STATES + COMMITTED_STATES_BYTES;
-const ISSUE_COM_TO_WIT: InputMap =
-    input_map(&[(COM_OFF_R, ISSUE_WIT_OFF_R, R_BYTES), (COM_OFF_NF, ISSUE_WIT_OFF_NF, NF_BYTES)]);
-
-struct IssueRelation {
-    c: Commitment,
-    t_init: Credits,
-    ctx_iss: Context,
-}
-
-impl Relation for IssueRelation {
-    const WITNESS_BYTES: usize = ISSUE_WITNESS_BYTES;
-    const DST: Dst = ISSUE_PROOF_DST;
-
-    fn hash_instance(&self, h: &mut Shake128) {
-        h.update(&self.c).update(&self.t_init.to_le_bytes()).update(&self.ctx_iss);
-    }
-
-    fn constraints<Q: Qs>(&self, q: &mut Q, _chal2: &[u8; QS_CHALLENGE_BYTES]) {
-        add_bit_constraints(q, 8 * ISSUE_WITNESS_BYTES);
-        let public = com_state(&[0; NF_BYTES], &self.ctx_iss, self.t_init, &[0; R_BYTES]);
-        let input = qs_input(q, &public, &ISSUE_COM_TO_WIT);
-        let out = qs_keccak(q, &input, ISSUE_WIT_OFF_STATES, 8 * COMMITMENT_BYTES);
-        add_output_constraints(q, &out, &self.c);
-    }
-}
-
-fn encode_issue_witness(nf: &Nullifier, ctx_iss: &Context, t_init: Credits, r: &Opening) -> Vec<u8> {
-    let mut w = vec![0u8; ISSUE_WITNESS_BYTES];
-    w[ISSUE_WIT_OFF_R..][..R_BYTES].copy_from_slice(r);
-    w[ISSUE_WIT_OFF_NF..][..NF_BYTES].copy_from_slice(nf);
-    keccak800::encode_committed_states(&mut w[ISSUE_WIT_OFF_STATES..], com_state(nf, ctx_iss, t_init, r));
-    w
-}
-
-// ---------------------------------------------------------------------------------------------
-// Spending
+use super::*;
 
 const SPEND_WIT_OFF_R: usize = 0;
 const SPEND_WIT_OFF_T: usize = SPEND_WIT_OFF_R + R_BYTES;
@@ -284,18 +147,18 @@ impl Relation for SpendRelation<'_> {
     }
 }
 
-struct SpendState {
-    nf: Nullifier,
-    t: Credits,
-    r: Opening,
-    x: Credits,
-    s: Preimage,
-    nf_next: Nullifier,
-    t_next: Credits,
-    r_next: Opening,
+pub(super) struct SpendState {
+    pub(super) nf: Nullifier,
+    pub(super) t: Credits,
+    pub(super) r: Opening,
+    pub(super) x: Credits,
+    pub(super) s: Preimage,
+    pub(super) nf_next: Nullifier,
+    pub(super) t_next: Credits,
+    pub(super) r_next: Opening,
 }
 
-fn encode_spend_witness(st: &SpendState, d: Credits, ctx_iss: &Context) -> Vec<u8> {
+pub(super) fn encode_spend_witness(st: &SpendState, d: Credits, ctx_iss: &Context) -> Vec<u8> {
     let mut w = vec![0u8; SPEND_WITNESS_BYTES];
     let mut put = |off: usize, b: &[u8]| w[off..off + b.len()].copy_from_slice(b);
     let com_in = com_state(&st.nf, ctx_iss, st.t, &st.r);
@@ -319,130 +182,15 @@ fn encode_spend_witness(st: &SpendState, d: Credits, ctx_iss: &Context) -> Vec<u
     w
 }
 
-pub const ISSUE_PROOF_BYTES: usize = voleith::proof_bytes::<IssueRelation>();
-pub const ISSUE_REQUEST_BYTES: usize = COMMITMENT_BYTES + ISSUE_PROOF_BYTES;
 pub const SPEND_PROOF_BYTES: usize = voleith::proof_bytes::<SpendRelation>();
 pub const SPEND_REQUEST_BYTES: usize = NF_BYTES + CREDIT_BYTES + COMMITMENT_BYTES + SPEND_PROOF_BYTES;
 pub const SPEND_RESPONSE_BYTES: usize = CREDIT_BYTES + N;
-const _: () = assert!(ISSUE_PROOF_BYTES == 7000 && SPEND_PROOF_BYTES == 17319);
+const _: () = assert!(SPEND_PROOF_BYTES == 17319);
 
 const REQ_OFF_D: usize = NF_BYTES;
 const REQ_OFF_C_NEXT: usize = REQ_OFF_D + CREDIT_BYTES;
 const REQ_OFF_PROOF: usize = REQ_OFF_C_NEXT + COMMITMENT_BYTES;
-
-// ---------------------------------------------------------------------------------------------
-// API
-
-fn random_seed() -> Seed {
-    let mut s = [0u8; SEED_BYTES];
-    getrandom::fill(&mut s).expect("OS random number generator failed");
-    s
-}
-
-/// (nf, r, rho) from a seed.
-fn expand_seed(dst: &[u8], seed: &Seed) -> (Nullifier, Opening, [u8; 16]) {
-    let mut h = Shake128::new();
-    h.update(dst).update(seed);
-    let (mut nf, mut r, mut rho) = ([0u8; NF_BYTES], [0u8; R_BYTES], [0u8; 16]);
-    h.squeeze(&mut nf);
-    h.squeeze(&mut r);
-    h.squeeze(&mut rho);
-    (nf, r, rho)
-}
-
-#[derive(Clone)]
-pub struct Token {
-    nf: Nullifier,
-    t: Credits,
-    r: Opening,
-    x: Credits,
-    s: Preimage,
-}
-
-#[derive(Clone)]
-pub struct PendingToken {
-    nf: Nullifier,
-    r: Opening,
-    t_init: Credits,
-    c: Commitment,
-}
-
-#[derive(Clone)]
-pub struct PendingSpend {
-    nf: Nullifier,
-    t: Credits,
-    r: Opening,
-    c: Commitment,
-}
-
-pub struct SpendResponseResult {
-    pub response: Vec<u8>,
-    pub nf: Nullifier,
-    pub d: Credits,
-}
-
-pub fn issue_request(t_init: Credits, ctx_iss: &Context) -> Result<(PendingToken, Vec<u8>), Error> {
-    issue_request_with_seed(t_init, ctx_iss, &random_seed())
-}
-
-pub fn issue_request_with_seed(
-    t_init: Credits,
-    ctx_iss: &Context,
-    seed: &Seed,
-) -> Result<(PendingToken, Vec<u8>), Error> {
-    if t_init == 0 {
-        return Err(Error::ZeroInitialCredit);
-    }
-    let (nf, r, rho) = expand_seed(&ISSUE_SEED_DST, seed);
-    let c = commit(&nf, ctx_iss, t_init, &r);
-    let w = encode_issue_witness(&nf, ctx_iss, t_init, &r);
-    let proof = voleith::prove(&IssueRelation { c, t_init, ctx_iss: *ctx_iss }, &w, &rho);
-    let mut req = Vec::with_capacity(ISSUE_REQUEST_BYTES);
-    req.extend_from_slice(&c);
-    req.extend_from_slice(&proof);
-    Ok((PendingToken { nf, r, t_init, c }, req))
-}
-
-pub fn issue_response(
-    sk: &SecretKey,
-    request: &[u8],
-    t_init: Credits,
-    ctx_iss: &Context,
-) -> Result<Option<IssueResponse>, Error> {
-    if t_init == 0 {
-        return Err(Error::ZeroInitialCredit);
-    }
-    if request.len() != ISSUE_REQUEST_BYTES {
-        return Ok(None);
-    }
-    let c: Commitment = request[..COMMITMENT_BYTES].try_into().unwrap();
-    if !voleith::verify(&IssueRelation { c, t_init, ctx_iss: *ctx_iss }, &request[COMMITMENT_BYTES..]) {
-        return Ok(None);
-    }
-    Ok(sk.derive_preimage(&tag(&c, 0)).ok())
-}
-
-impl PendingToken {
-    pub fn finalize_issue(self, pk: &PublicKey, response: &IssueResponse) -> Option<Token> {
-        (pk.eval(response) == tag(&self.c, 0)).then_some(Token {
-            nf: self.nf,
-            t: self.t_init,
-            r: self.r,
-            x: 0,
-            s: *response,
-        })
-    }
-}
-
 impl Token {
-    pub fn credit(&self) -> Credits {
-        self.t
-    }
-
-    pub fn refund(&self) -> Credits {
-        self.x
-    }
-
     pub fn spend_request(
         self,
         pk: &PublicKey,
@@ -518,29 +266,5 @@ impl PendingSpend {
         let x = u64::from_le_bytes(response[..CREDIT_BYTES].try_into().unwrap());
         let s: Preimage = response[CREDIT_BYTES..].try_into().unwrap();
         (pk.eval(&s) == tag(&self.c, x)).then_some(Token { nf: self.nf, t: self.t, r: self.r, x, s })
-    }
-}
-
-/// Internals exposed for known-answer tests.
-#[doc(hidden)]
-pub mod testing {
-    use super::*;
-
-    pub fn pending(t: &PendingToken) -> (Nullifier, [u8; 16], Commitment) {
-        (t.nf, t.r, t.c)
-    }
-    pub fn issue_witness(t: &PendingToken, ctx_iss: &Context) -> Vec<u8> {
-        encode_issue_witness(&t.nf, ctx_iss, t.t_init, &t.r)
-    }
-    pub fn token_nf(t: &Token) -> Nullifier {
-        t.nf
-    }
-    pub fn pending_spend(p: &PendingSpend) -> (Nullifier, Credits, [u8; 16]) {
-        (p.nf, p.t, p.r)
-    }
-    pub fn spend_witness(tok: &Token, p: &PendingSpend, d: Credits, ctx_iss: &Context) -> Vec<u8> {
-        let st =
-            SpendState { nf: tok.nf, t: tok.t, r: tok.r, x: tok.x, s: tok.s, nf_next: p.nf, t_next: p.t, r_next: p.r };
-        encode_spend_witness(&st, d, ctx_iss)
     }
 }
