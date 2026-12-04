@@ -1,0 +1,84 @@
+// Copyright 2026 The vole-mole Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The key types of each protocol, which wrap UOV keys so that a key can only be used with one
+//! protocol.
+
+/// Define `SECRET_KEY_BYTES`, `PUBLIC_KEY_BYTES`, `SecretKey` and `PublicKey` for a protocol whose
+/// key holder is called `$holder` (e.g. "Anchor").
+macro_rules! define_keypair {
+    ($holder:literal) => {
+        /// Length of an encoded secret key.
+        pub const SECRET_KEY_BYTES: usize = $crate::uov::SECRET_KEY_BYTES;
+        /// Length of an encoded public key.
+        pub const PUBLIC_KEY_BYTES: usize = $crate::uov::PUBLIC_KEY_BYTES;
+
+        #[doc = concat!("An ", $holder, "'s secret key, alongside its public key.")]
+        ///
+        /// The encoded secret key is [`SECRET_KEY_BYTES`] bytes, which must be uniformly random,
+        /// from a cryptographically secure random number generator. Store them securely. Before the
+        /// key can be used, it must be expanded with [`SecretKey::new`], which is relatively
+        /// expensive, so keep the expanded key for the lifetime of the process.
+        ///
+        /// Use different keys for different deployments.
+        pub struct SecretKey {
+            sk: $crate::uov::SecretKey,
+            pk: PublicKey,
+        }
+
+        impl SecretKey {
+            /// Expand the key pair from the encoded secret key.
+            pub fn new(bytes: &[u8; SECRET_KEY_BYTES]) -> Self {
+                let (sk, pk) = $crate::uov::key_pair(bytes);
+                Self { sk, pk: PublicKey(pk) }
+            }
+
+            /// The public key.
+            pub fn public_key(&self) -> &PublicKey {
+                &self.pk
+            }
+
+            pub(crate) fn derive_preimage(
+                &self,
+                target: &$crate::uov::Target,
+            ) -> Result<$crate::uov::Preimage, $crate::uov::Error> {
+                self.sk.derive_preimage(&self.pk.0, target)
+            }
+        }
+
+        #[doc = concat!("An ", $holder, "'s public key.")]
+        ///
+        /// The encoded public key is [`PUBLIC_KEY_BYTES`] (46,591) bytes. Before it can be used, it
+        /// must be expanded with [`PublicKey::new`], which is relatively expensive.
+        pub struct PublicKey($crate::uov::PublicKey);
+
+        impl PublicKey {
+            /// Expand the encoded public key.
+            pub fn new(bytes: &[u8; PUBLIC_KEY_BYTES]) -> Self {
+                Self($crate::uov::PublicKey::new(bytes))
+            }
+
+            /// The encoded public key.
+            pub fn as_bytes(&self) -> &[u8; PUBLIC_KEY_BYTES] {
+                self.0.bytes()
+            }
+
+            pub(crate) fn uov(&self) -> &$crate::uov::PublicKey {
+                &self.0
+            }
+        }
+    };
+}
+
+pub(crate) use define_keypair;
