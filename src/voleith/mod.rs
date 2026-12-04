@@ -15,18 +15,33 @@
 //! The VOLE-in-the-Head proof system of FAEST v3 (FAEST-EM-128f parameters, CRT VOLE masks),
 //! generic over the relation being proven.
 
-use crate::bavc;
-use crate::block::Block;
-use crate::hash::{Shake128, Shake128X4};
-use crate::kos;
-use crate::params::{
+pub mod aes;
+pub mod bavc;
+pub mod block;
+pub mod crt;
+#[allow(dead_code)]
+#[rustfmt::skip]
+mod crt_tables;
+pub mod gf128;
+pub mod hash;
+pub mod kos;
+pub mod params;
+pub mod qs;
+pub mod vole;
+
+use block::Block;
+use hash::{Shake128, Shake128X4};
+use params::{
     COMMIT_CHECK_BYTES, DELTA_BITS, Params, QS_CHALLENGE_BYTES, QS_PROOF_BYTES, VOLE_CHECK_CHALLENGE_BYTES,
     VOLE_CHECK_PROOF_BYTES,
 };
-use crate::qs::{self, Qs};
-use crate::vole;
+use qs::Qs;
 
 pub type Dst = [u8; 7];
+
+pub const fn make_dst(protocol: &[u8; 4], version: u8, purpose: u8, index: u8) -> Dst {
+    [protocol[0], protocol[1], protocol[2], protocol[3], version, purpose, index]
+}
 
 /// A relation, together with the instance being proven.
 pub trait Relation {
@@ -192,8 +207,8 @@ pub fn verify<R: Relation>(inst: &R, proof: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::gf128::embed8;
     use super::*;
-    use crate::gf128::embed8;
 
     /// Knowledge of w with w[0] * w[1] = inst[0] in GF(2^8) and all bits being bits.
     struct Toy(u8);

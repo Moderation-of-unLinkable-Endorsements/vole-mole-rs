@@ -15,14 +15,14 @@
 //! VOLE commitment with CRT VOLE masks (FAEST v3): SoftSpoken small VOLEs over the BAVC leaves,
 //! then lifted to a VOLE over GF(2^128).
 
-use crate::aes::{RoundKeys, ctr_block, encrypt_many, keygen_ctr};
-use crate::bavc::{self, ProverCommitment, leaf_pos, vole_key_leaf};
-use crate::block::{Block, as_bytes, as_bytes_mut, zeroed};
-use crate::crt::{self, barrett_reduce};
-use crate::crt_tables::{DIV_X64_BY_M_I, M_I, M_TREE, N_MULT};
-use crate::gf128;
-use crate::hash::{Shake128, Shake128X4};
-use crate::params::{DELTA_BITS, MAX_USED_K, N_MASK, N_MULT_BYTES, Params, TAU, tree_col, tree_k};
+use crate::voleith::aes::{RoundKeys, ctr_block, encrypt_many, keygen_ctr};
+use crate::voleith::bavc::{self, ProverCommitment, leaf_pos, vole_key_leaf};
+use crate::voleith::block::{Block, as_bytes, as_bytes_mut, zeroed};
+use crate::voleith::crt::{self, barrett_reduce};
+use crate::voleith::crt_tables::{DIV_X64_BY_M_I, M_I, M_TREE, N_MULT};
+use crate::voleith::gf128;
+use crate::voleith::hash::{Shake128, Shake128X4};
+use crate::voleith::params::{DELTA_BITS, MAX_USED_K, N_MASK, N_MULT_BYTES, Params, TAU, tree_col, tree_k};
 
 /// Sum of the PRG outputs (index 0) and of those with bit c of the key index set (index c + 1).
 #[inline(always)]

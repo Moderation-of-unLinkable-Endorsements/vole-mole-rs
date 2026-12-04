@@ -14,10 +14,10 @@
 
 //! The KOS-style VOLE consistency check (with CRT masks).
 
-use crate::block::Block;
-use crate::gf128::{HashKey, Hasher, Wide, mul};
-use crate::hash::Shake128;
-use crate::params::{N_MASK, QS_DEGREE, VOLE_CHECK_PROOF_BYTES};
+use crate::voleith::block::Block;
+use crate::voleith::gf128::{HashKey, Hasher, Wide, mul};
+use crate::voleith::hash::Shake128;
+use crate::voleith::params::{N_MASK, QS_DEGREE, VOLE_CHECK_PROOF_BYTES};
 
 const N_EXTRA: usize = QS_DEGREE - 1;
 

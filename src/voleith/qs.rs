@@ -21,9 +21,9 @@
 //! cheaper. Output degrees are explicit const parameters, and must equal the sum of the input
 //! degrees (or exceed the input degree, for lifts).
 
-use crate::block::Block;
-use crate::gf128::{EMBED_BASIS, HashKey, Wide, mul};
-use crate::params::QS_DEGREE;
+use crate::voleith::block::Block;
+use crate::voleith::gf128::{EMBED_BASIS, HashKey, Wide, mul};
+use crate::voleith::params::QS_DEGREE;
 
 pub trait Qs {
     type Bit<const D: usize>: Copy;

@@ -17,7 +17,7 @@
 //! Hardware AES (aarch64 `aes`, x86-64 AES-NI + SSSE3) runs the key schedule of several keys
 //! interleaved with the encryption rounds. Without it, the `aes` crate is used.
 
-use crate::block::Block;
+use crate::voleith::block::Block;
 
 pub const ROUNDS: usize = 10;
 
@@ -29,7 +29,7 @@ pub fn ctr_block(iv: Block, ctr: u32, tweak: u32) -> Block {
 
 #[cfg(all(target_arch = "aarch64", target_feature = "neon", target_feature = "aes"))]
 mod hw {
-    use crate::block::Block;
+    use crate::voleith::block::Block;
     use core::arch::aarch64::*;
 
     pub const HW: bool = true;
@@ -79,7 +79,7 @@ mod hw {
     target_feature = "aes"
 ))]
 mod hw {
-    use crate::block::Block;
+    use crate::voleith::block::Block;
     use core::arch::x86_64::*;
 
     pub const HW: bool = true;

@@ -22,7 +22,7 @@
 //!
 //! meeting just before chi of the first backward round.
 
-use crate::qs::Qs;
+use crate::voleith::qs::Qs;
 
 pub const STATE_BYTES: usize = 100;
 pub const STATE_BITS: usize = 800;
@@ -31,7 +31,6 @@ pub type State = [u8; STATE_BYTES];
 
 pub const NUM_COMMITTED_STATES: usize = 2;
 pub const COMMITTED_STATES_BYTES: usize = NUM_COMMITTED_STATES * STATE_BYTES;
-pub const NUM_SEGMENT_CONSTRAINTS: usize = NUM_COMMITTED_STATES * STATE_BITS;
 const SEGMENT_START: [usize; 3] = [0, 5, 9];
 pub const OUTPUT_DEGREE: usize = 8;
 
@@ -283,6 +282,22 @@ fn iota_chi_inverse<Q: Qs, const D: usize, const E: usize, const T: usize>(
 /// Map from input byte to witness byte index, or -1 if public.
 pub type InputMap = [i32; STATE_BYTES];
 
+/// Map `(state offset, witness offset, length)` ranges into an input map.
+pub const fn input_map(ranges: &[(usize, usize, usize)]) -> InputMap {
+    let mut map = [-1i32; STATE_BYTES];
+    let mut k = 0;
+    while k < ranges.len() {
+        let (s, w, n) = ranges[k];
+        let mut i = 0;
+        while i < n {
+            map[s + i] = (w + i) as i32;
+            i += 1;
+        }
+        k += 1;
+    }
+    map
+}
+
 pub fn qs_input<Q: Qs>(q: &Q, public: &State, map: &InputMap) -> Vec<Q::Bit<1>> {
     (0..STATE_BITS)
         .map(|i| match map[i / 8] {
@@ -346,8 +361,8 @@ pub fn qs_byte<Q: Qs, const D: usize>(q: &Q, state: &[Q::Bit<D>], k: usize) -> Q
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::block::Block;
-    use crate::qs::Prover;
+    use crate::voleith::block::Block;
+    use crate::voleith::qs::Prover;
 
     fn unhex(s: &str) -> Vec<u8> {
         (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
@@ -355,7 +370,7 @@ mod tests {
 
     #[test]
     fn known_answers() {
-        let kat = include_str!("../testdata/keccak_kat.txt");
+        let kat = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/keccak_kat.txt"));
         let mut input = None;
         let mut n = 0;
         for line in kat.lines() {

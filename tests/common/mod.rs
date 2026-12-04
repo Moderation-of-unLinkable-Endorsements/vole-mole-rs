@@ -58,7 +58,7 @@ pub fn arr<const N: usize>(s: &str) -> [u8; N] {
 
 /// Proof field names and offsets for a witness length, for locating mismatches.
 fn field(witness_bytes: usize, off: usize) -> String {
-    let p = vole_mole::params::Params::new(witness_bytes);
+    let p = vole_mole::voleith::params::Params::new(witness_bytes);
     let fields = [
         ("corrections", p.off_corrections),
         ("cmult", p.off_cmult),

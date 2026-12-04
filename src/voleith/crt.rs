@@ -16,9 +16,9 @@
 
 use std::sync::OnceLock;
 
-use crate::block::Block;
-use crate::crt_tables::{F_ROWS, G_ROWS, N_MULT, W_CRT_ROWS, W_GATE_ROWS, W_TREE_ROWS};
-use crate::params::DELTA_BITS;
+use crate::voleith::block::Block;
+use crate::voleith::crt_tables::{F_ROWS, G_ROWS, N_MULT, W_CRT_ROWS, W_GATE_ROWS, W_TREE_ROWS};
+use crate::voleith::params::DELTA_BITS;
 
 /// Row-vector times matrix, with a 256-entry lookup table per input byte.
 pub struct RowLift {
@@ -145,7 +145,7 @@ pub fn transpose128(a: &mut [u128; 128]) {
 
 /// Transpose 128 columns of `cb` blocks each (column-major) into `128 * cb` rows.
 pub fn transpose_columns(cols: &[Block], cb: usize) -> Vec<Block> {
-    let mut rows = crate::block::zeroed(128 * cb);
+    let mut rows = crate::voleith::block::zeroed(128 * cb);
     let mut a = [0u128; 128];
     for b in 0..cb {
         for c in 0..128 {

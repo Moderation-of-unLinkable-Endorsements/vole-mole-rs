@@ -14,7 +14,7 @@
 
 //! GF(2^128) = GF(2)[x] / (x^128 + x^7 + x^2 + x + 1), plus the polynomial hashes built on it.
 
-use crate::block::Block;
+use crate::voleith::block::Block;
 
 const MODULUS: Block = Block::from_u128_const(0x87);
 

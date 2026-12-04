@@ -14,11 +14,11 @@
 
 //! Evaluation of a random linear combination of the UOV public map on committed values.
 
-use crate::block::Block;
-use crate::gf128::{EMBED_BASIS, mul};
-use crate::hash::Shake128;
-use crate::qs::Qs;
 use crate::uov::{M, N, PublicKey, for_each_monomial};
+use crate::voleith::block::Block;
+use crate::voleith::gf128::{EMBED_BASIS, mul};
+use crate::voleith::hash::Shake128;
+use crate::voleith::qs::Qs;
 
 /// sum_k l[k] * a[k], with l derived from chal2.
 pub struct Combination {

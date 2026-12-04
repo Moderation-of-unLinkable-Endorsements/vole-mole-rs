@@ -14,13 +14,11 @@
 
 //! Constraint building blocks shared by the relations.
 
-use crate::keccak800::OUTPUT_DEGREE;
-use crate::qs::Qs;
-use crate::voleith::Dst;
+pub mod keccak800;
+pub mod uov;
 
-pub const fn make_dst(protocol: &[u8; 4], version: u8, purpose: u8, index: u8) -> Dst {
-    [protocol[0], protocol[1], protocol[2], protocol[3], version, purpose, index]
-}
+use crate::voleith::qs::Qs;
+use keccak800::OUTPUT_DEGREE;
 
 /// Each of the first `n` witness bits is a bit.
 pub fn add_bit_constraints<Q: Qs>(q: &mut Q, n: usize) {
@@ -37,13 +35,4 @@ pub fn add_output_constraints<Q: Qs>(q: &mut Q, out: &[Q::Bit<OUTPUT_DEGREE>], b
         let v = q.bit_to_val(&x);
         q.add_constraint::<OUTPUT_DEGREE>(&v);
     }
-}
-
-/// Constant-time equality mask: all ones if a == b.
-#[inline(always)]
-pub fn ct_eq_mask(a: usize, b: usize) -> usize {
-    let x = (a ^ b) as u64;
-    // (x | -x) has its top bit set iff x != 0.
-    let nz = (x | x.wrapping_neg()) >> 63;
-    (nz as usize).wrapping_sub(1)
 }

@@ -13,9 +13,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Generate rust/src/crt_tables.rs from faest-arch-opt's generated crt_constants_128f.cpp/hpp.
+"""Generate src/voleith/crt_tables.rs from faest-arch-opt's generated crt_constants_128f.cpp/hpp.
 
-Usage: gen_crt.py <build>/subprojects/faest-arch-opt > rust/src/crt_tables.rs
+Usage: gen_crt.py <build>/subprojects/faest-arch-opt > src/voleith/crt_tables.rs
 """
 import re
 import sys

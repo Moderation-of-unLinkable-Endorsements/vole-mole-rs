@@ -14,15 +14,17 @@
 
 //! VOLE-ACT: anonymous credit tokens.
 
-use crate::block::Block;
-use crate::circuit::{add_bit_constraints, add_output_constraints, make_dst};
-use crate::hash::Shake128;
-use crate::keccak800::{self, COMMITTED_STATES_BYTES, InputMap, OUTPUT_DEGREE, State, qs_byte, qs_input, qs_keccak};
-use crate::params::QS_CHALLENGE_BYTES;
-use crate::qs::Qs;
+use crate::circuit::keccak800::{
+    self, COMMITTED_STATES_BYTES, InputMap, OUTPUT_DEGREE, State, input_map, qs_byte, qs_input, qs_keccak,
+};
+use crate::circuit::uov::{Combination, qs_eval_combined_public_map};
+use crate::circuit::{add_bit_constraints, add_output_constraints};
 use crate::uov::{self, M, N, Preimage, PublicKey, SecretKey};
-use crate::uov_circuit::{Combination, qs_eval_combined_public_map};
-use crate::voleith::{self, Dst, Relation};
+use crate::voleith::block::Block;
+use crate::voleith::hash::Shake128;
+use crate::voleith::params::QS_CHALLENGE_BYTES;
+use crate::voleith::qs::Qs;
+use crate::voleith::{self, Dst, Relation, make_dst};
 
 pub const VERSION: u8 = 0;
 pub type Credits = u64;
@@ -104,21 +106,6 @@ pub fn commit(nf: &Nullifier, ctx_iss: &Context, t: Credits, r: &Opening) -> Com
 
 pub fn tag(c: &Commitment, x: Credits) -> uov::Target {
     keccak800::keccak_p800(tag_state(c, x))[..M].try_into().unwrap()
-}
-
-const fn input_map(ranges: &[(usize, usize, usize)]) -> InputMap {
-    let mut map = [-1i32; 100];
-    let mut k = 0;
-    while k < ranges.len() {
-        let (s, w, n) = ranges[k];
-        let mut i = 0;
-        while i < n {
-            map[s + i] = (w + i) as i32;
-            i += 1;
-        }
-        k += 1;
-    }
-    map
 }
 
 // ---------------------------------------------------------------------------------------------

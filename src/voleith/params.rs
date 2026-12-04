@@ -25,7 +25,7 @@ pub const QS_DEGREE: usize = 9;
 /// Number of VOLE rows per mask, in each small VOLE.
 pub const MAX_USED_K: usize = 8;
 /// Number of CRT multiplication gates.
-pub const N_MULT: usize = crate::crt_tables::N_MULT;
+pub const N_MULT: usize = crate::voleith::crt_tables::N_MULT;
 pub const N_MULT_BYTES: usize = N_MULT.div_ceil(8);
 pub const CMULT_BYTES: usize = N_MASK * N_MULT_BYTES;
 pub const VOLE_CHECK_PROOF_BYTES: usize = 64;
@@ -86,7 +86,7 @@ impl Params {
         let off_correction = off_vole_check + VOLE_CHECK_PROOF_BYTES;
         let off_qs_proof = off_correction + witness_bytes;
         let off_open = off_qs_proof + QS_PROOF_BYTES;
-        let off_delta = off_open + crate::bavc::OPEN_SIZE;
+        let off_delta = off_open + crate::voleith::bavc::OPEN_SIZE;
         let off_iv_pre = off_delta + 16;
         let off_ctr = off_iv_pre + 16;
         let proof_bytes = off_ctr + 4;

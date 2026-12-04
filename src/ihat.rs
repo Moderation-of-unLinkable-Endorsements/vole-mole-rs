@@ -14,17 +14,17 @@
 
 //! VOLE-IHAT: issuance and redemption of anonymous tokens, bound and unbound.
 
-use crate::block::Block;
-use crate::circuit::{add_bit_constraints, add_output_constraints, ct_eq_mask, make_dst};
-use crate::hash::Shake128;
-use crate::keccak800::{
-    self, COMMITTED_STATES_BYTES, InputMap, OUTPUT_DEGREE, STATE_BITS, State, qs_byte, qs_input, qs_keccak,
+use crate::circuit::keccak800::{
+    self, COMMITTED_STATES_BYTES, InputMap, OUTPUT_DEGREE, STATE_BITS, State, input_map, qs_byte, qs_input, qs_keccak,
 };
-use crate::params::QS_CHALLENGE_BYTES;
-use crate::qs::Qs;
+use crate::circuit::uov::{Combination, qs_eval_combined_public_map};
+use crate::circuit::{add_bit_constraints, add_output_constraints};
 use crate::uov::{self, M, N, Preimage, PublicKey, SecretKey};
-use crate::uov_circuit::{Combination, qs_eval_combined_public_map};
-use crate::voleith::{self, Dst, Relation};
+use crate::voleith::block::Block;
+use crate::voleith::hash::Shake128;
+use crate::voleith::params::QS_CHALLENGE_BYTES;
+use crate::voleith::qs::Qs;
+use crate::voleith::{self, Dst, Relation, make_dst};
 
 pub const VERSION: u8 = 0;
 const UNBOUND_VERSION: u8 = 1;
@@ -136,26 +136,19 @@ fn derive(nf_key: &NfKey, ctx_red: &Context) -> Nullifier {
     prefix(&keccak800::keccak_p800(derive_state(nf_key, ctx_red)))
 }
 
-/// Map `(state offset, witness offset, length)` ranges into an input map.
-const fn input_map(ranges: &[(usize, usize, usize)]) -> InputMap {
-    let mut map = [-1i32; 100];
-    let mut k = 0;
-    while k < ranges.len() {
-        let (s, w, n) = ranges[k];
-        let mut i = 0;
-        while i < n {
-            map[s + i] = (w + i) as i32;
-            i += 1;
-        }
-        k += 1;
-    }
-    map
-}
-
 // ---------------------------------------------------------------------------------------------
 // Shared constraints
 
 const SELECTOR_BYTES: usize = MAX_ANCHORS / 8;
+
+/// Constant-time equality mask: all ones if a == b.
+#[inline(always)]
+fn ct_eq_mask(a: usize, b: usize) -> usize {
+    let x = (a ^ b) as u64;
+    // (x | -x) has its top bit set iff x != 0.
+    let nz = (x | x.wrapping_neg()) >> 63;
+    (nz as usize).wrapping_sub(1)
+}
 
 fn encode_selector(b: &mut [u8], i: usize) {
     for u in 0..MAX_ANCHORS {

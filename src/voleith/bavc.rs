@@ -14,10 +14,10 @@
 
 //! The one-tree batch all-but-one vector commitment of FAEST v2/v3.
 
-use crate::aes::keygen_ctr;
-use crate::block::{Block, as_bytes};
-use crate::hash::{Shake128, Shake128X4};
-use crate::params::{DELTA_BITS, TAU, tree_col, tree_k};
+use crate::voleith::aes::keygen_ctr;
+use crate::voleith::block::{Block, as_bytes};
+use crate::voleith::hash::{Shake128, Shake128X4};
+use crate::voleith::params::{DELTA_BITS, TAU, tree_col, tree_k};
 
 pub const COMMIT_LEAVES: usize = 2304;
 pub const COMMIT_NODES: usize = 2 * COMMIT_LEAVES - 1;
@@ -120,10 +120,10 @@ pub struct ProverCommitment {
 }
 
 pub fn commit(seed: Block, iv: Block) -> ProverCommitment {
-    let mut tree = crate::block::zeroed(COMMIT_NODES);
+    let mut tree = crate::voleith::block::zeroed(COMMIT_NODES);
     tree[0] = seed;
     expand_tree(iv, &mut tree, 0, None);
-    let mut hashed = crate::block::zeroed(2 * COMMIT_LEAVES);
+    let mut hashed = crate::voleith::block::zeroed(2 * COMMIT_LEAVES);
     hash_leaves(iv, &tree, &mut hashed);
     ProverCommitment { tree, hashed }
 }
@@ -203,7 +203,7 @@ pub struct VerifierCommitment {
 
 pub fn verify(iv: Block, opening: &[u8], delta: &[u8; 16]) -> Option<VerifierCommitment> {
     let delta_i = parse_delta(delta);
-    let mut tree = crate::block::zeroed(COMMIT_NODES);
+    let mut tree = crate::voleith::block::zeroed(COMMIT_NODES);
     let mut revealed = vec![false; COMMIT_NODES];
     {
         let mut hidden = vec![false; COMMIT_NODES];
@@ -229,7 +229,7 @@ pub fn verify(iv: Block, opening: &[u8], delta: &[u8; 16]) -> Option<VerifierCom
         }
     }
     expand_tree(iv, &mut tree, 1, Some(&revealed));
-    let mut hashed = crate::block::zeroed(2 * COMMIT_LEAVES);
+    let mut hashed = crate::voleith::block::zeroed(2 * COMMIT_LEAVES);
     hash_leaves(iv, &tree, &mut hashed);
     for (vec, &d) in delta_i.iter().enumerate() {
         tree[leaf_pos(vec, d)] = Block::ZERO;
