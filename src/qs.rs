@@ -260,11 +260,7 @@ impl Qs for Prover<'_> {
     }
 
     #[inline(always)]
-    fn bit_mul<const A: usize, const B: usize, const C: usize>(
-        &self,
-        a: &PBit<A>,
-        b: &PBit<B>,
-    ) -> PBit<C> {
+    fn bit_mul<const A: usize, const B: usize, const C: usize>(&self, a: &PBit<A>, b: &PBit<B>) -> PBit<C> {
         debug_assert_eq!(C, A + B);
         let mut acc = [Wide::zero(); C];
         poly_mul_into(&a.mac, &b.mac, &mut acc);
@@ -283,11 +279,7 @@ impl Qs for Prover<'_> {
     }
 
     #[inline(always)]
-    fn bit_val_mul<const A: usize, const B: usize, const C: usize>(
-        &self,
-        a: &PBit<A>,
-        b: &PVal<B>,
-    ) -> PVal<C> {
+    fn bit_val_mul<const A: usize, const B: usize, const C: usize>(&self, a: &PBit<A>, b: &PVal<B>) -> PVal<C> {
         debug_assert_eq!(C, A + B);
         let mut acc = [Wide::zero(); C];
         poly_mul_into(&a.mac, &b.c, &mut acc);
@@ -319,11 +311,7 @@ impl Qs for Prover<'_> {
     }
 
     #[inline(always)]
-    fn val_mul<const A: usize, const B: usize, const C: usize>(
-        &self,
-        a: &PVal<A>,
-        b: &PVal<B>,
-    ) -> PVal<C> {
+    fn val_mul<const A: usize, const B: usize, const C: usize>(&self, a: &PVal<A>, b: &PVal<B>) -> PVal<C> {
         debug_assert_eq!(C, A + B);
         let mut acc = [Wide::zero(); C];
         poly_mul_into(&a.c, &b.c, &mut acc);
@@ -446,11 +434,7 @@ impl Qs for Verifier<'_> {
     }
 
     #[inline(always)]
-    fn bit_val_mul<const A: usize, const B: usize, const C: usize>(
-        &self,
-        a: &Block,
-        b: &Block,
-    ) -> Block {
+    fn bit_val_mul<const A: usize, const B: usize, const C: usize>(&self, a: &Block, b: &Block) -> Block {
         mul(*a, *b)
     }
 

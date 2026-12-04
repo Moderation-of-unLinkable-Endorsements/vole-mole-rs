@@ -64,9 +64,7 @@ pub(crate) mod imp {
     }
     #[inline(always)]
     pub fn add32(a: Inner, b: Inner) -> Inner {
-        unsafe {
-            vreinterpretq_u8_u32(vaddq_u32(vreinterpretq_u32_u8(a), vreinterpretq_u32_u8(b)))
-        }
+        unsafe { vreinterpretq_u8_u32(vaddq_u32(vreinterpretq_u32_u8(a), vreinterpretq_u32_u8(b))) }
     }
     #[inline(always)]
     pub fn clmul_ll(a: Inner, b: Inner) -> Inner {
@@ -78,12 +76,7 @@ pub(crate) mod imp {
     }
     #[inline(always)]
     pub fn clmul_hh(a: Inner, b: Inner) -> Inner {
-        unsafe {
-            vreinterpretq_u8_p128(vmull_high_p64(
-                vreinterpretq_p64_u8(a),
-                vreinterpretq_p64_u8(b),
-            ))
-        }
+        unsafe { vreinterpretq_u8_p128(vmull_high_p64(vreinterpretq_p64_u8(a), vreinterpretq_p64_u8(b))) }
     }
     #[inline(always)]
     pub fn clmul_lh(a: Inner, b: Inner) -> Inner {
@@ -109,11 +102,7 @@ pub(crate) mod imp {
     }
 }
 
-#[cfg(all(
-    target_arch = "x86_64",
-    target_feature = "sse2",
-    target_feature = "pclmulqdq"
-))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", target_feature = "pclmulqdq"))]
 pub(crate) mod imp {
     use core::arch::x86_64::*;
 
@@ -210,10 +199,7 @@ pub(crate) mod imp {
     }
     #[inline(always)]
     pub fn load(p: &[u8; 16]) -> Inner {
-        [
-            u64::from_le_bytes(p[..8].try_into().unwrap()),
-            u64::from_le_bytes(p[8..].try_into().unwrap()),
-        ]
+        [u64::from_le_bytes(p[..8].try_into().unwrap()), u64::from_le_bytes(p[8..].try_into().unwrap())]
     }
     #[inline(always)]
     pub fn store(x: Inner, p: &mut [u8; 16]) {
@@ -346,10 +332,7 @@ impl Block {
     }
     #[inline(always)]
     pub fn from_u32s(x: [u32; 4]) -> Block {
-        Block::from_u64(
-            x[0] as u64 | ((x[1] as u64) << 32),
-            x[2] as u64 | ((x[3] as u64) << 32),
-        )
+        Block::from_u64(x[0] as u64 | ((x[1] as u64) << 32), x[2] as u64 | ((x[3] as u64) << 32))
     }
     #[inline(always)]
     pub fn lo(self) -> u64 {
@@ -423,11 +406,7 @@ impl Block {
     }
     #[inline(always)]
     pub fn bit(self, i: usize) -> u64 {
-        if i < 64 {
-            (self.lo() >> i) & 1
-        } else {
-            (self.hi() >> (i - 64)) & 1
-        }
+        if i < 64 { (self.lo() >> i) & 1 } else { (self.hi() >> (i - 64)) & 1 }
     }
 }
 

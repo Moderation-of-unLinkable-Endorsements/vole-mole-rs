@@ -201,8 +201,7 @@ mod tests {
         assert_eq!(w_crt().apply_block(x), want);
 
         // Column lift of G is the transpose of the row lifts.
-        let cols: Vec<Block> =
-            (0..DELTA_BITS as u64).map(|i| Block::from_u64(i * 0x9e37_79b9, !i << 3)).collect();
+        let cols: Vec<Block> = (0..DELTA_BITS as u64).map(|i| Block::from_u64(i * 0x9e37_79b9, !i << 3)).collect();
         let out = g_lift_columns(&cols);
         for r in [0usize, 5, 64, 127] {
             let mut row = 0u128;

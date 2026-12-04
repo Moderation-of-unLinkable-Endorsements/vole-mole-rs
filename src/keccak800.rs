@@ -142,11 +142,7 @@ pub fn keccak_p800(mut state: State) -> State {
 
 pub fn encode_committed_states(out: &mut [u8], mut state: State) {
     for k in 0..NUM_COMMITTED_STATES {
-        keccak_p800_rounds(
-            &mut state,
-            SEGMENT_START[k],
-            SEGMENT_START[k + 1] - SEGMENT_START[k],
-        );
+        keccak_p800_rounds(&mut state, SEGMENT_START[k], SEGMENT_START[k + 1] - SEGMENT_START[k]);
         out[k * STATE_BYTES..(k + 1) * STATE_BYTES].copy_from_slice(&state);
     }
 }
@@ -168,10 +164,7 @@ fn theta_rho_pi<T: Copy>(a: &[T], add: impl Fn(&T, &T) -> T) -> Vec<T> {
     let mut d = Vec::with_capacity(5 * W);
     for x in 0..5 {
         for z in 0..W {
-            d.push(add(
-                &c[W * ((x + 4) % 5) + z],
-                &c[W * ((x + 1) % 5) + (z + W - 1) % W],
-            ));
+            d.push(add(&c[W * ((x + 4) % 5) + z], &c[W * ((x + 1) % 5) + (z + W - 1) % W]));
         }
     }
     (0..STATE_BITS)
@@ -238,12 +231,7 @@ fn theta_rho_pi_inverse<T: Copy>(b: &[T], add: impl Fn(&T, &T) -> T) -> Vec<T> {
 }
 
 /// One round: degree D in, E = 2D out. Only the first `n_out` bits are computed.
-fn round<Q: Qs, const D: usize, const E: usize>(
-    q: &Q,
-    inp: &[Q::Bit<D>],
-    r: usize,
-    n_out: usize,
-) -> Vec<Q::Bit<E>> {
+fn round<Q: Qs, const D: usize, const E: usize>(q: &Q, inp: &[Q::Bit<D>], r: usize, n_out: usize) -> Vec<Q::Bit<E>> {
     let b = theta_rho_pi(inp, |x, y| q.bit_add::<D>(x, y));
     let mut out: Vec<Q::Bit<E>> = (0..n_out)
         .map(|i| {
@@ -305,9 +293,7 @@ pub fn qs_input<Q: Qs>(q: &Q, public: &State, map: &InputMap) -> Vec<Q::Bit<1>> 
 }
 
 fn load_state<Q: Qs>(q: &Q, bit_off: usize) -> Vec<Q::Bit<1>> {
-    (0..STATE_BITS)
-        .map(|i| q.witness_bit(bit_off + i))
-        .collect()
+    (0..STATE_BITS).map(|i| q.witness_bit(bit_off + i)).collect()
 }
 
 fn meet<Q: Qs, const F: usize>(q: &mut Q, fwd: &[Q::Bit<F>], bwd: &[Q::Bit<9>]) {
@@ -328,12 +314,7 @@ fn backward2<Q: Qs>(q: &Q, next: &[Q::Bit<1>], end: usize) -> Vec<Q::Bit<9>> {
 
 /// Evaluate Keccak-p[800, 12] on committed `state`, with the committed intermediate states at
 /// witness byte `wit_off`. Returns the first `n_out` output bits.
-pub fn qs_keccak<Q: Qs>(
-    q: &mut Q,
-    state: &[Q::Bit<1>],
-    wit_off: usize,
-    n_out: usize,
-) -> Vec<Q::Bit<8>> {
+pub fn qs_keccak<Q: Qs>(q: &mut Q, state: &[Q::Bit<1>], wit_off: usize, n_out: usize) -> Vec<Q::Bit<8>> {
     // Segment 0: 3 forward, 2 backward.
     let s5 = load_state(q, 8 * wit_off);
     {
@@ -369,10 +350,7 @@ mod tests {
     use crate::qs::Prover;
 
     fn unhex(s: &str) -> Vec<u8> {
-        (0..s.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
-            .collect()
+        (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
     }
 
     #[test]
@@ -394,9 +372,7 @@ mod tests {
 
     #[test]
     fn inverse_linear_layer() {
-        let a: Vec<bool> = (0..STATE_BITS)
-            .map(|i| (i * 7919 + i / 3) % 5 < 2)
-            .collect();
+        let a: Vec<bool> = (0..STATE_BITS).map(|i| (i * 7919 + i / 3) % 5 < 2).collect();
         let b = theta_rho_pi(&a, |x, y| x ^ y);
         assert_eq!(theta_rho_pi_inverse(&b, |x, y| x ^ y), a);
     }
@@ -423,11 +399,7 @@ mod tests {
         let out = qs_keccak(&mut q, &st, 50, STATE_BITS);
         let want = keccak_p800(input);
         for i in 0..STATE_BITS {
-            assert_eq!(
-                out[i].v.is_zero(),
-                (want[i / 8] >> (i % 8)) & 1 == 0,
-                "bit {i}"
-            );
+            assert_eq!(out[i].v.is_zero(), (want[i / 8] >> (i % 8)) & 1 == 0, "bit {i}");
         }
     }
 }

@@ -20,8 +20,8 @@ use crate::block::Block;
 use crate::hash::{Shake128, Shake128X4};
 use crate::kos;
 use crate::params::{
-    COMMIT_CHECK_BYTES, DELTA_BITS, Params, QS_CHALLENGE_BYTES, QS_PROOF_BYTES,
-    VOLE_CHECK_CHALLENGE_BYTES, VOLE_CHECK_PROOF_BYTES,
+    COMMIT_CHECK_BYTES, DELTA_BITS, Params, QS_CHALLENGE_BYTES, QS_PROOF_BYTES, VOLE_CHECK_CHALLENGE_BYTES,
+    VOLE_CHECK_PROOF_BYTES,
 };
 use crate::qs::{self, Qs};
 use crate::vole;
@@ -55,7 +55,12 @@ fn hash_iv(iv_pre: &[u8], mu: &[u8; 32]) -> Block {
     Block::from_bytes(&h.finalize())
 }
 
-fn hash_chal1(p: &Params, mu: &[u8; 32], check: &[u8; COMMIT_CHECK_BYTES], proof: &[u8]) -> [u8; VOLE_CHECK_CHALLENGE_BYTES] {
+fn hash_chal1(
+    p: &Params,
+    mu: &[u8; 32],
+    check: &[u8; COMMIT_CHECK_BYTES],
+    proof: &[u8],
+) -> [u8; VOLE_CHECK_CHALLENGE_BYTES] {
     let mut h = Shake128::new();
     h.update(mu)
         .update(check)
@@ -180,11 +185,7 @@ pub fn verify<R: Relation>(inst: &R, proof: &[u8]) -> bool {
     let qs_check = qs.verify(&vv.q_mask, qs_proof);
 
     let mut h3 = Shake128::new();
-    h3.update(&chal2)
-        .update(&qs_check)
-        .update(qs_proof)
-        .update(&proof[p.off_ctr..p.off_ctr + 4])
-        .update_byte(11);
+    h3.update(&chal2).update(&qs_check).update(qs_proof).update(&proof[p.off_ctr..p.off_ctr + 4]).update_byte(11);
     let delta_check: [u8; 16] = h3.finalize();
     delta_check == delta_bytes
 }

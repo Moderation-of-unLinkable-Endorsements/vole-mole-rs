@@ -209,11 +209,7 @@ struct Shake256 {
 
 impl Shake256 {
     fn new() -> Self {
-        Self {
-            st: [0; 25],
-            pos: 0,
-            keccak: keccak::Keccak::new(),
-        }
+        Self { st: [0; 25], pos: 0, keccak: keccak::Keccak::new() }
     }
 
     fn absorb(&mut self, mut data: &[u8]) {
@@ -245,11 +241,7 @@ impl Shake256 {
     }
 
     fn finalize(self, out: &mut [u8]) {
-        let Self {
-            mut st,
-            pos,
-            keccak,
-        } = self;
+        let Self { mut st, pos, keccak } = self;
         st[pos / 8] ^= 0x1f << (8 * (pos % 8));
         st[(SHAKE256_RATE - 1) / 8] ^= 0x80 << (8 * ((SHAKE256_RATE - 1) % 8));
         keccak.with_f1600(|f| {
@@ -410,10 +402,7 @@ mod soft {
         #[inline(always)]
         unsafe fn load(p: *const u8) -> [u64; 2] {
             let b = unsafe { p.cast::<[u8; 16]>().read_unaligned() };
-            [
-                u64::from_le_bytes(b[..8].try_into().unwrap()),
-                u64::from_le_bytes(b[8..].try_into().unwrap()),
-            ]
+            [u64::from_le_bytes(b[..8].try_into().unwrap()), u64::from_le_bytes(b[8..].try_into().unwrap())]
         }
         #[inline(always)]
         unsafe fn store(p: *mut u8, v: [u64; 2]) {
@@ -635,13 +624,7 @@ fn row_madd<B: Backend>(acc: &mut Acc45<B>, base: &[u8], off: usize, coeffs: &[u
     for t in 0..pairs {
         let x0 = unsafe { load45::<B>(p.add(M * 2 * t)) };
         let x1 = unsafe { load45::<B>(p.add(M * (2 * t + 1))) };
-        madd45x2::<B>(
-            acc,
-            &x0,
-            B::sc(coeffs[2 * t]),
-            &x1,
-            B::sc(coeffs[2 * t + 1]),
-        );
+        madd45x2::<B>(acc, &x0, B::sc(coeffs[2 * t]), &x1, B::sc(coeffs[2 * t + 1]));
     }
     if coeffs.len() % 2 == 1 {
         let t = coeffs.len() - 1;
@@ -652,12 +635,7 @@ fn row_madd<B: Backend>(acc: &mut Acc45<B>, base: &[u8], off: usize, coeffs: &[u
 
 /// For j in 0..M: dst[off(j)..][..M] += sum_k cs[k][j] * xs[k].
 #[inline(always)]
-fn lincomb_kernel<B: Backend>(
-    xs: &[Ch45<B>],
-    cs: &[[u8; M]],
-    dst: &mut [u8],
-    off: impl Fn(usize) -> usize,
-) {
+fn lincomb_kernel<B: Backend>(xs: &[Ch45<B>], cs: &[[u8; M]], dst: &mut [u8], off: impl Fn(usize) -> usize) {
     assert_eq!(xs.len(), cs.len());
     const J: usize = 3;
     for jb in (0..M).step_by(J) {
@@ -682,10 +660,7 @@ fn lincomb_kernel<B: Backend>(
             unsafe {
                 let p = dst.as_mut_ptr().add(o);
                 let d = load45::<B>(p);
-                store45::<B>(
-                    p,
-                    [B::xor(d[0], r[0]), B::xor(d[1], r[1]), B::xor(d[2], r[2])],
-                );
+                store45::<B>(p, [B::xor(d[0], r[0]), B::xor(d[1], r[1]), B::xor(d[2], r[2])]);
             }
         }
     }
@@ -758,12 +733,7 @@ fn eval<B: Backend>(pk: &[u8], x: &Preimage) -> Target {
     }
     for a in 0..O {
         let mut inner = acc45_zero::<B>();
-        row_madd::<B>(
-            &mut inner,
-            pk,
-            P1_BYTES + P2_BYTES + p3_off(a, a),
-            &x[V + a..N],
-        );
+        row_madd::<B>(&mut inner, pk, P1_BYTES + P2_BYTES + p3_off(a, a), &x[V + a..N]);
         madd45::<B>(&mut y, &reduce45::<B>(inner), B::sc(x[V + a]));
     }
     store_target::<B>(y)
@@ -797,12 +767,7 @@ fn keygen<B: Backend>(sk_seed: &[u8; SECRET_KEY_BYTES]) -> SecretKey {
         for k in i..V {
             xs[k - i] = unsafe { load45::<B>(p1.as_ptr().add(p1_off(i, k))) };
         }
-        lincomb_kernel::<B>(
-            &xs[..V - i],
-            &ot[i..],
-            &mut s[p2_off(i, 0)..p2_off(i + 1, 0)],
-            |j| M * j,
-        );
+        lincomb_kernel::<B>(&xs[..V - i], &ot[i..], &mut s[p2_off(i, 0)..p2_off(i + 1, 0)], |j| M * j);
     }
 
     // T = O^T F; P3 = UT(T + T^T)
@@ -830,30 +795,17 @@ fn keygen<B: Backend>(sk_seed: &[u8; SECRET_KEY_BYTES]) -> SecretKey {
         for k in 0..=i {
             xs[k] = unsafe { load45::<B>(p1.as_ptr().add(p1_off(k, i))) };
         }
-        lincomb_kernel::<B>(
-            &xs[..=i],
-            &ot[..=i],
-            &mut s[p2_off(i, 0)..p2_off(i + 1, 0)],
-            |j| M * j,
-        );
+        lincomb_kernel::<B>(&xs[..=i], &ot[..=i], &mut s[p2_off(i, 0)..p2_off(i + 1, 0)], |j| M * j);
     }
 
-    let mut public_key: Box<[u8; PUBLIC_KEY_BYTES]> = vec![0u8; PUBLIC_KEY_BYTES]
-        .into_boxed_slice()
-        .try_into()
-        .unwrap();
+    let mut public_key: Box<[u8; PUBLIC_KEY_BYTES]> =
+        vec![0u8; PUBLIC_KEY_BYTES].into_boxed_slice().try_into().unwrap();
     public_key[..PK_SEED_BYTES].copy_from_slice(&pk_seed);
     public_key[PK_SEED_BYTES..].copy_from_slice(p3);
     let mut digest = [0u8; PUBLIC_KEY_DIGEST_BYTES];
     shake256(&[&public_key[..]], &mut digest);
 
-    SecretKey {
-        sk_seed: *sk_seed,
-        o,
-        s,
-        public_key,
-        expanded_public_key: PublicKey { expanded, digest },
-    }
+    SecretKey { sk_seed: *sk_seed, o, s, public_key, expanded_public_key: PublicKey { expanded, digest } }
 }
 
 /// Solve L x = rhs in constant time, where `l` is column-major (column j is `l[j * M..][..M]`).
@@ -921,11 +873,7 @@ fn solve<B: Backend>(l: &[u8; O * M], rhs: &[u8; M]) -> Option<[u8; O]> {
         }
     }
 
-    if ok == 0xff {
-        Some(x[..O].try_into().unwrap())
-    } else {
-        None
-    }
+    if ok == 0xff { Some(x[..O].try_into().unwrap()) } else { None }
 }
 
 fn derive_preimage<B: Backend>(sk: &SecretKey, target: &Target) -> Result<Preimage, Error> {
@@ -1042,10 +990,7 @@ mod tests {
             assert_eq!(hash_hex(sk.public_key_bytes()), kat.cpk);
             assert_eq!(sk_hash(&sk), kat.sk);
             assert_eq!(hash_hex(sk.expanded_public_key().expanded()), kat.epk);
-            assert_eq!(
-                sk.expanded_public_key().digest(),
-                &PublicKey::new(sk.public_key_bytes()).digest
-            );
+            assert_eq!(sk.expanded_public_key().digest(), &PublicKey::new(sk.public_key_bytes()).digest);
             let pk = PublicKey::new(sk.public_key_bytes());
             assert_eq!(hash_hex(pk.expanded()), kat.epk);
             assert_eq!(hex(pk.digest()), kat.cpk);

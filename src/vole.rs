@@ -205,16 +205,7 @@ pub fn commit(p: &Params, seed: Block, iv: Block, proof: &mut [u8]) -> (ProverVo
         }
         accum.fill(Block::ZERO);
         let col = tree_col(i);
-        small_vole(
-            false,
-            k,
-            &keys,
-            iv,
-            (1 << 31) + i as u32,
-            cb,
-            &mut cols[col * cb..(col + k) * cb],
-            &mut accum,
-        );
+        small_vole(false, k, &keys, iv, (1 << 31) + i as u32, cb, &mut cols[col * cb..(col + k) * cb], &mut accum);
         if i == 0 {
             u.copy_from_slice(&accum);
         } else {
@@ -249,15 +240,10 @@ pub fn commit(p: &Params, seed: Block, iv: Block, proof: &mut [u8]) -> (ProverVo
     let u_mask: [Block; N_MASK] = core::array::from_fn(|m| {
         let mut low = 0u128;
         for i in 0..TAU {
-            let src = if i == 0 {
-                &ub[p.corr_bytes..]
-            } else {
-                &u_extra[i - 1][..]
-            };
+            let src = if i == 0 { &ub[p.corr_bytes..] } else { &u_extra[i - 1][..] };
             low |= (extract_bits(src, m * MAX_USED_K, tree_k(i)) as u128) << tree_col(i);
         }
-        crt::w_crt().apply_block(Block::from_u128(low))
-            ^ gf128::mul(Block::from_u64(prg[m] as u64, 0), m_tree)
+        crt::w_crt().apply_block(Block::from_u128(low)) ^ gf128::mul(Block::from_u64(prg[m] as u64, 0), m_tree)
     });
 
     // v_mask and c_mult
@@ -273,16 +259,7 @@ pub fn commit(p: &Params, seed: Block, iv: Block, proof: &mut [u8]) -> (ProverVo
         }
     }
 
-    (
-        ProverVole {
-            com,
-            u,
-            v,
-            u_mask,
-            v_mask,
-        },
-        check,
-    )
+    (ProverVole { com, u, v, u_mask, v_mask }, check)
 }
 
 pub struct VerifierVole {
@@ -297,11 +274,7 @@ pub fn reconstruct(p: &Params, iv: Block, proof: &[u8]) -> Option<(VerifierVole,
     let cb = p.col_blocks;
     let delta_bytes: [u8; 16] = proof[p.off_delta..p.off_delta + 16].try_into().unwrap();
     let delta_raw = Block::from_bytes(&delta_bytes);
-    let vc = bavc::verify(
-        iv,
-        &proof[p.off_open..p.off_open + bavc::OPEN_SIZE],
-        &delta_bytes,
-    )?;
+    let vc = bavc::verify(iv, &proof[p.off_open..p.off_open + bavc::OPEN_SIZE], &delta_bytes)?;
     let check = bavc::hash_hashed_leaves(&vc.hashed);
 
     let mut cols = zeroed(128 * cb);
@@ -318,8 +291,7 @@ pub fn reconstruct(p: &Params, iv: Block, proof: &[u8]) -> Option<(VerifierVole,
             let corr = &proof[p.off_corrections + (i - 1) * p.corr_bytes..][..p.corr_bytes];
             for c in 0..k {
                 if delta_raw.bit(col + c) == 1 {
-                    as_bytes_mut(&mut q[c * cb..(c + 1) * cb])[..p.corr_bytes]
-                        .copy_from_slice(corr);
+                    as_bytes_mut(&mut q[c * cb..(c + 1) * cb])[..p.corr_bytes].copy_from_slice(corr);
                 }
             }
         }
@@ -368,11 +340,7 @@ mod tests {
             for (i, b) in delta.iter_mut().enumerate().take(15) {
                 *b = (t.wrapping_mul(2654435761) >> (i % 4 * 8)) as u8 ^ i as u8;
             }
-            if bavc::open(
-                &pv.com,
-                &delta,
-                &mut proof[p.off_open..p.off_open + bavc::OPEN_SIZE],
-            ) {
+            if bavc::open(&pv.com, &delta, &mut proof[p.off_open..p.off_open + bavc::OPEN_SIZE]) {
                 break;
             }
         }
@@ -387,11 +355,7 @@ mod tests {
             assert_eq!(vv.q[r], want, "row {r}");
         }
         for m in 0..N_MASK {
-            assert_eq!(
-                vv.q_mask[m],
-                pv.v_mask[m] ^ gf128::mul(pv.u_mask[m], vv.delta),
-                "mask {m}"
-            );
+            assert_eq!(vv.q_mask[m], pv.v_mask[m] ^ gf128::mul(pv.u_mask[m], vv.delta), "mask {m}");
         }
     }
 }

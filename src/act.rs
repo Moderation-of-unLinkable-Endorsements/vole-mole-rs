@@ -182,10 +182,8 @@ const SPEND_WITNESS_BYTES: usize = SPEND_WIT_OFF_COM_NEXT_STATES + COMMITTED_STA
 
 const SPEND_COM_TO_WIT: InputMap =
     input_map(&[(COM_OFF_R, SPEND_WIT_OFF_R, R_BYTES), (COM_OFF_T, SPEND_WIT_OFF_T, CREDIT_BYTES)]);
-const SPEND_TAG_TO_WIT: InputMap = input_map(&[
-    (TAG_OFF_C, SPEND_WIT_OFF_C, COMMITMENT_BYTES),
-    (TAG_OFF_X, SPEND_WIT_OFF_X, CREDIT_BYTES),
-]);
+const SPEND_TAG_TO_WIT: InputMap =
+    input_map(&[(TAG_OFF_C, SPEND_WIT_OFF_C, COMMITMENT_BYTES), (TAG_OFF_X, SPEND_WIT_OFF_X, CREDIT_BYTES)]);
 const SPEND_COM_NEXT_TO_WIT: InputMap = input_map(&[
     (COM_OFF_NF, SPEND_WIT_OFF_NF_NEXT, NF_BYTES),
     (COM_OFF_T, SPEND_WIT_OFF_T_NEXT, CREDIT_BYTES),
@@ -458,7 +456,12 @@ impl Token {
         self.x
     }
 
-    pub fn spend_request(self, pk: &PublicKey, d: Credits, ctx_iss: &Context) -> Result<(PendingSpend, Vec<u8>), Error> {
+    pub fn spend_request(
+        self,
+        pk: &PublicKey,
+        d: Credits,
+        ctx_iss: &Context,
+    ) -> Result<(PendingSpend, Vec<u8>), Error> {
         self.spend_request_with_seed(pk, d, ctx_iss, &random_seed())
     }
 
@@ -497,7 +500,12 @@ impl Token {
     }
 }
 
-pub fn spend_response(sk: &SecretKey, request: &[u8], ctx_iss: &Context, refund: Credits) -> Option<SpendResponseResult> {
+pub fn spend_response(
+    sk: &SecretKey,
+    request: &[u8],
+    ctx_iss: &Context,
+    refund: Credits,
+) -> Option<SpendResponseResult> {
     if request.len() != SPEND_REQUEST_BYTES {
         return None;
     }
@@ -544,16 +552,8 @@ pub mod testing {
         (p.nf, p.t, p.r)
     }
     pub fn spend_witness(tok: &Token, p: &PendingSpend, d: Credits, ctx_iss: &Context) -> Vec<u8> {
-        let st = SpendState {
-            nf: tok.nf,
-            t: tok.t,
-            r: tok.r,
-            x: tok.x,
-            s: tok.s,
-            nf_next: p.nf,
-            t_next: p.t,
-            r_next: p.r,
-        };
+        let st =
+            SpendState { nf: tok.nf, t: tok.t, r: tok.r, x: tok.x, s: tok.s, nf_next: p.nf, t_next: p.t, r_next: p.r };
         encode_spend_witness(&st, d, ctx_iss)
     }
 }

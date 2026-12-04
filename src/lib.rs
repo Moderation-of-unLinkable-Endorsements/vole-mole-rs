@@ -19,6 +19,7 @@ pub mod block;
 mod circuit;
 pub mod crt;
 #[allow(dead_code)]
+#[rustfmt::skip]
 mod crt_tables;
 pub mod gf128;
 pub mod hash;

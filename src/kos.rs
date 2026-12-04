@@ -112,14 +112,7 @@ pub fn sender(
     absorb(&hv, hasher);
 }
 
-pub fn receiver(
-    chal: &[u8],
-    delta: Block,
-    q: &[Block],
-    q_mask: &[Block; N_MASK],
-    proof: &[u8],
-    hasher: &mut Shake128,
-) {
+pub fn receiver(chal: &[u8], delta: Block, q: &[Block], q_mask: &[Block; N_MASK], proof: &[u8], hasher: &mut Shake128) {
     let ch = Challenge::load(chal);
     hasher.update(&proof[..VOLE_CHECK_PROOF_BYTES]);
     let mut hq = ch.combine(hash_rows(&ch, q, q_mask), &q_mask[N_EXTRA..]);

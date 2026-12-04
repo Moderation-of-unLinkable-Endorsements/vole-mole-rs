@@ -18,8 +18,7 @@ use crate::block::Block;
 use crate::circuit::{add_bit_constraints, add_output_constraints, ct_eq_mask, make_dst};
 use crate::hash::Shake128;
 use crate::keccak800::{
-    self, COMMITTED_STATES_BYTES, InputMap, OUTPUT_DEGREE, STATE_BITS, State, qs_byte, qs_input,
-    qs_keccak,
+    self, COMMITTED_STATES_BYTES, InputMap, OUTPUT_DEGREE, STATE_BITS, State, qs_byte, qs_input, qs_keccak,
 };
 use crate::params::QS_CHALLENGE_BYTES;
 use crate::qs::Qs;
@@ -357,10 +356,7 @@ fn encode_unbound_issue_witness(nf_key: &NfKey, ctx_iss: &Context, r: &Opening) 
     let mut w = vec![0u8; UNBOUND_ISSUE_WITNESS_BYTES];
     w[UNBOUND_ISSUE_WIT_OFF_R..][..R_BYTES].copy_from_slice(r);
     w[UNBOUND_ISSUE_WIT_OFF_NF_KEY..][..NF_KEY_BYTES].copy_from_slice(nf_key);
-    keccak800::encode_committed_states(
-        &mut w[UNBOUND_ISSUE_WIT_OFF_STATES..],
-        unbound_com_state(nf_key, ctx_iss, r),
-    );
+    keccak800::encode_committed_states(&mut w[UNBOUND_ISSUE_WIT_OFF_STATES..], unbound_com_state(nf_key, ctx_iss, r));
     w
 }
 
@@ -427,10 +423,7 @@ fn encode_unbound_redeem_witness(
         &mut w[UNBOUND_REDEEM_WIT_OFF_COM_STATES..],
         unbound_com_state(nf_key, ctx_iss, r),
     );
-    keccak800::encode_committed_states(
-        &mut w[UNBOUND_REDEEM_WIT_OFF_DERIVE_STATES..],
-        derive_state(nf_key, ctx_red),
-    );
+    keccak800::encode_committed_states(&mut w[UNBOUND_REDEEM_WIT_OFF_DERIVE_STATES..], derive_state(nf_key, ctx_red));
     encode_selector(&mut w[UNBOUND_REDEEM_WIT_OFF_B..], i);
     w
 }

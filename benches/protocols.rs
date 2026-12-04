@@ -61,13 +61,9 @@ fn bench_ihat(c: &mut Criterion) {
         })
     });
     let (pending, req) = ihat::issue_request_with_seed(&ctx_iss, &ctx_red, &seed_from_counter(0));
-    g.bench_function("IssueResponse", |b| {
-        b.iter(|| black_box(ihat::issue_response(&sk, &req, &ctx_iss).unwrap()))
-    });
+    g.bench_function("IssueResponse", |b| b.iter(|| black_box(ihat::issue_response(&sk, &req, &ctx_iss).unwrap())));
     let resp = ihat::issue_response(&sk, &req, &ctx_iss).unwrap();
-    g.bench_function("FinalizeIssue", |b| {
-        b.iter(|| black_box(pending.clone().finalize_issue(pk, &resp).unwrap()))
-    });
+    g.bench_function("FinalizeIssue", |b| b.iter(|| black_box(pending.clone().finalize_issue(pk, &resp).unwrap())));
 
     let token = {
         let (p, r) = ihat::issue_request_with_seed(&ctx_iss, &ctx_red, &[0; 32]);
@@ -87,10 +83,8 @@ fn bench_ihat(c: &mut Criterion) {
                 )
             })
         });
-        let rreq = token
-            .clone()
-            .redeem_request_with_seed(&anchors, &ctx_iss, &ctx_red, &cd, &seed_from_counter(0))
-            .unwrap();
+        let rreq =
+            token.clone().redeem_request_with_seed(&anchors, &ctx_iss, &ctx_red, &cd, &seed_from_counter(0)).unwrap();
         g.bench_with_input(BenchmarkId::new("FinalizeRedeem", n), &n, |b, _| {
             b.iter(|| black_box(ihat::finalize_redeem(&anchors, &rreq, &ctx_iss, &ctx_red, &cd).unwrap()))
         });
@@ -117,15 +111,11 @@ fn bench_ihat(c: &mut Criterion) {
             b.iter(|| {
                 i += 1;
                 black_box(
-                    token
-                        .redeem_request_with_seed(&anchors, &ctx_iss, &ctx_red, &cd, &seed_from_counter(i))
-                        .unwrap(),
+                    token.redeem_request_with_seed(&anchors, &ctx_iss, &ctx_red, &cd, &seed_from_counter(i)).unwrap(),
                 )
             })
         });
-        let rreq = token
-            .redeem_request_with_seed(&anchors, &ctx_iss, &ctx_red, &cd, &seed_from_counter(0))
-            .unwrap();
+        let rreq = token.redeem_request_with_seed(&anchors, &ctx_iss, &ctx_red, &cd, &seed_from_counter(0)).unwrap();
         g.bench_with_input(BenchmarkId::new("UnboundFinalizeRedeem", n), &n, |b, _| {
             b.iter(|| black_box(ihat::unbound_finalize_redeem(&anchors, &rreq, &ctx_iss, &ctx_red, &cd).unwrap()))
         });
@@ -155,9 +145,7 @@ fn bench_act(c: &mut Criterion) {
         b.iter(|| black_box(act::issue_response(&sk, &req, T_INIT, &ctx_iss).unwrap().unwrap()))
     });
     let resp = act::issue_response(&sk, &req, T_INIT, &ctx_iss).unwrap().unwrap();
-    g.bench_function("FinalizeIssue", |b| {
-        b.iter(|| black_box(pending.clone().finalize_issue(pk, &resp).unwrap()))
-    });
+    g.bench_function("FinalizeIssue", |b| b.iter(|| black_box(pending.clone().finalize_issue(pk, &resp).unwrap())));
 
     let token = {
         let (p, r) = act::issue_request_with_seed(T_INIT, &ctx_iss, &[0; 32]).unwrap();
@@ -171,13 +159,9 @@ fn bench_act(c: &mut Criterion) {
         })
     });
     let (pend, sreq) = token.clone().spend_request_with_seed(pk, D, &ctx_iss, &seed_from_counter(0)).unwrap();
-    g.bench_function("SpendResponse", |b| {
-        b.iter(|| black_box(act::spend_response(&sk, &sreq, &ctx_iss, 0).unwrap()))
-    });
+    g.bench_function("SpendResponse", |b| b.iter(|| black_box(act::spend_response(&sk, &sreq, &ctx_iss, 0).unwrap())));
     let sresp = act::spend_response(&sk, &sreq, &ctx_iss, 0).unwrap().response;
-    g.bench_function("FinalizeSpend", |b| {
-        b.iter(|| black_box(pend.clone().finalize_spend(pk, &sresp).unwrap()))
-    });
+    g.bench_function("FinalizeSpend", |b| b.iter(|| black_box(pend.clone().finalize_spend(pk, &sresp).unwrap())));
     g.finish();
 }
 

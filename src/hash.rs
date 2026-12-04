@@ -29,8 +29,7 @@ fn permute_x4(sts: &mut [State; 4]) {
         #[inline(always)]
         fn call_once<B: Backend>(self) {
             let par = B::get_par_f1600();
-            let (chunks, tail) =
-                hybrid_array::Array::<State, B::ParSize1600>::slice_as_chunks_mut(&mut self.0[..]);
+            let (chunks, tail) = hybrid_array::Array::<State, B::ParSize1600>::slice_as_chunks_mut(&mut self.0[..]);
             for c in chunks {
                 par(c);
             }
@@ -273,14 +272,8 @@ mod tests {
 
     #[test]
     fn known_answers() {
-        assert_eq!(
-            hex(&reference(168, b"", 32)),
-            "7f9c2ba4e88f827d616045507605853ed73b8093f6efbc88eb1a6eacfa66ef26"
-        );
-        assert_eq!(
-            hex(&reference(136, b"", 32)),
-            "46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762f"
-        );
+        assert_eq!(hex(&reference(168, b"", 32)), "7f9c2ba4e88f827d616045507605853ed73b8093f6efbc88eb1a6eacfa66ef26");
+        assert_eq!(hex(&reference(136, b"", 32)), "46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762f");
     }
 
     #[test]
@@ -304,8 +297,7 @@ mod tests {
                 assert_eq!(out, reference(136, &data[..len], out_len));
 
                 let mut h = Shake128X4::new();
-                let ins: [Vec<u8>; 4] =
-                    core::array::from_fn(|k| data[..len].iter().map(|&x| x ^ k as u8).collect());
+                let ins: [Vec<u8>; 4] = core::array::from_fn(|k| data[..len].iter().map(|&x| x ^ k as u8).collect());
                 let p = len / 2;
                 h.update(core::array::from_fn(|k| &ins[k][..p]));
                 h.update(core::array::from_fn(|k| &ins[k][p..]));

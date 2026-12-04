@@ -273,10 +273,7 @@ mod imp {
 
     impl RoundKeys {
         pub fn new(key: Block) -> RoundKeys {
-            RoundKeys {
-                soft: Aes128Enc::new(&Array(key.to_bytes())),
-                keys: [Block::ZERO; ROUNDS + 1],
-            }
+            RoundKeys { soft: Aes128Enc::new(&Array(key.to_bytes())), keys: [Block::ZERO; ROUNDS + 1] }
         }
 
         #[inline(always)]
@@ -321,8 +318,7 @@ impl RoundKeys {
         let mut chunks = out.chunks_exact_mut(8);
         let mut c = ctr;
         for chunk in &mut chunks {
-            let blocks: [Block; 8] =
-                core::array::from_fn(|j| self.encrypt(ctr_block(iv, c + j as u32, tweak)));
+            let blocks: [Block; 8] = core::array::from_fn(|j| self.encrypt(ctr_block(iv, c + j as u32, tweak)));
             chunk.copy_from_slice(&blocks);
             c += 8;
         }

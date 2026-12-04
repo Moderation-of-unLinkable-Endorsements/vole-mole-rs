@@ -67,12 +67,7 @@ impl Combination {
 }
 
 /// sum_k l[k] * P(s)[k], evaluated as sum_i s_i (sum_{j >= i} c_ij s_j).
-pub fn qs_eval_combined_public_map<Q: Qs>(
-    q: &Q,
-    pk: &PublicKey,
-    s: &[Q::Val<1>; N],
-    l: &Combination,
-) -> Q::Val<2> {
+pub fn qs_eval_combined_public_map<Q: Qs>(q: &Q, pk: &PublicKey, s: &[Q::Val<1>; N], l: &Combination) -> Q::Val<2> {
     let zero = q.val_const::<1>(Block::ZERO);
     let mut y = q.val_const::<2>(Block::ZERO);
     let mut row = zero;
