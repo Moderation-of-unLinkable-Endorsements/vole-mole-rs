@@ -17,6 +17,8 @@ mod common;
 use common::*;
 use vole_mole::act::{self, testing};
 use vole_mole::uov::SecretKey;
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen_test::wasm_bindgen_test as test;
 
 #[test]
 fn act_kat() {

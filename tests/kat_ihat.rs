@@ -17,6 +17,8 @@ mod common;
 use common::*;
 use vole_mole::ihat::{self, AnchorSet, testing};
 use vole_mole::uov::{M, SecretKey};
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen_test::wasm_bindgen_test as test;
 
 fn keys(r: &Record) -> Vec<SecretKey> {
     all(r, "anchor_sk").iter().map(|h| SecretKey::new(&arr(h)).unwrap()).collect()

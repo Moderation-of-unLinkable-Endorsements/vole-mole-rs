@@ -209,6 +209,8 @@ pub fn verify<R: Relation>(inst: &R, proof: &[u8]) -> bool {
 mod tests {
     use super::gf128::embed8;
     use super::*;
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
 
     /// Knowledge of w with w[0] * w[1] = inst[0] in GF(2^8) and all bits being bits.
     struct Toy(u8);

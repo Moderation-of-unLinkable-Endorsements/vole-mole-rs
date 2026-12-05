@@ -920,6 +920,8 @@ fn derive_preimage<B: Backend>(sk: &SecretKey, target: &Target) -> Result<Preima
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
 
     fn hex(b: &[u8]) -> String {
         b.iter().map(|x| format!("{x:02x}")).collect()
