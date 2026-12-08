@@ -27,13 +27,13 @@ const REDEEM_COM_TO_WIT: InputMap =
     input_map(&[(COM_OFF_R, REDEEM_WIT_OFF_R, R_BYTES), (COM_OFF_NF_KEY, REDEEM_WIT_OFF_NF_KEY, NF_KEY_BYTES)]);
 const REDEEM_DERIVE_TO_WIT: InputMap = input_map(&[(DERIVE_OFF_NF_KEY, REDEEM_WIT_OFF_NF_KEY, NF_KEY_BYTES)]);
 
-struct RedeemRelation<'a>(RedeemInstance<'a>);
+pub(super) struct RedeemRelation<'a>(RedeemInstance<'a>);
 
 impl Relation for RedeemRelation<'_> {
     type Params = VoleithParams;
     const WITNESS_BYTES: usize = REDEEM_WITNESS_BYTES;
     const DST: Dst = REDEEM_PROOF_DST;
-    // The witness starts with the 16-byte uniform commitment opening `r` (`REDEEM_WIT_OFF_R = 0`, `R_BYTES = 16`).
+    // The witness starts with the 16-byte uniform commitment opening `r` that is never revealed and is thus safe to reuse for this purpose.
     const REUSE_CRT_WITNESS: bool = true;
 
     fn hash_instance(&self, h: &mut Shake128) {

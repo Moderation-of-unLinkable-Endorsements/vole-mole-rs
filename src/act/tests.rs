@@ -156,11 +156,8 @@ fn generate_kat() -> Value {
 #[test]
 fn act_kat_is_generated() {
     check_or_regenerate("act_kat.json", &generate_kat(), &|key, _| match key {
-        "issue_request" => Some((COMMITMENT_BYTES, Layout::new::<VoleithParams>(issue::ISSUE_WITNESS_BYTES, true))),
-        "spend_request" => Some((
-            NF_BYTES + CREDIT_BYTES + COMMITMENT_BYTES,
-            Layout::new::<VoleithParams>(spend::SPEND_WITNESS_BYTES, true),
-        )),
+        "issue_request" => Some((COMMITMENT_BYTES, issue::IssueRelation::LAYOUT)),
+        "spend_request" => Some((NF_BYTES + CREDIT_BYTES + COMMITMENT_BYTES, spend::SpendRelation::LAYOUT)),
         _ => None,
     });
 }

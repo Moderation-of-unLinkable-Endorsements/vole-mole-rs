@@ -32,6 +32,11 @@
 //!    which is derived after the prover is committed to the entire witness. The relation may use it
 //!    to derive public randomness, e.g., to replace a set of constraints by a random linear
 //!    combination of them.
+//!
+//! 5. Separate CRT label rows: By default, CRT VOLE masks take their 128 gate label rows from
+//!    separate corrected VOLE rows after the witness rather than reusing the first 128 witness
+//!    bits. This adds `(TAU - 1) * 16` bytes per proof and breaks compatibility with FAEST
+//!    signatures unless a relation opts in to [`Relation::REUSE_CRT_WITNESS`].
 
 pub mod aes;
 pub mod bavc;
@@ -84,8 +89,8 @@ pub trait Relation {
     /// guess for `witness[0..16]` (and, with a correct guess, recover the CRT VOLE masks). Only
     /// set this to `true` when `witness[0..16]` has 128 bits of uniform secret min-entropy unknown
     /// to the verifier (and `WITNESS_BYTES >= 16`). Leaving this `false` (the default) is safe for
-    /// generic relations and adds `(TAU - 1) * 16` bytes per proof (256 for `Em128f`, 160 for
-    /// `Em128s`).
+    /// generic relations (such as PoMFRIT, where the witness does not begin with a 128-bit uniform
+    /// secret) and adds `(TAU - 1) * 16` bytes per proof (256 for `Em128f`, 160 for `Em128s`).
     const REUSE_CRT_WITNESS: bool = false;
 
     const LAYOUT: Layout = Layout::new::<Self::Params>(Self::WITNESS_BYTES, Self::REUSE_CRT_WITNESS);
@@ -246,7 +251,7 @@ pub fn prove_commit<R: Relation>(
     }
     let chal2 = finish_chal2(h2, inst, delayed_instance, chal2_binder, corr);
 
-    let mut qs = qs::Prover::new(&witness, &pv.v[..p.witness_bytes * 8], &chal2);
+    let mut qs = qs::Prover::new(&witness, &pv.v[..p.witness_rows], &chal2);
     inst.constraints(&mut qs, &chal2);
     let qs_check = qs.prove(&pv.u_mask, &pv.v_mask, &mut proof[p.off_qs_proof..p.off_open]);
 
@@ -339,12 +344,12 @@ pub fn verify_commit<R: Relation>(inst: &R, pending: PendingVerification<'_, R>,
     let corr = &proof[p.off_correction..p.off_correction + p.witness_bytes];
     let chal2 = finish_chal2(h2, inst, delayed_instance, chal2_binder, corr);
 
-    for (i, q) in vv.q[..p.witness_bytes * 8].iter_mut().enumerate() {
+    for (i, q) in vv.q[..p.witness_rows].iter_mut().enumerate() {
         *q ^= vv.delta & Block::mask(((corr[i / 8] >> (i % 8)) & 1) as u64);
     }
 
     let qs_proof = &proof[p.off_qs_proof..p.off_qs_proof + QS_PROOF_BYTES];
-    let mut qs = qs::Verifier::new(&vv.q[..p.witness_bytes * 8], vv.delta, &chal2);
+    let mut qs = qs::Verifier::new(&vv.q[..p.witness_rows], vv.delta, &chal2);
     inst.constraints(&mut qs, &chal2);
     let qs_check = qs.verify(&vv.q_mask, qs_proof);
 
@@ -491,8 +496,8 @@ mod tests {
         const {
             assert!(!Toy1::<Em128f>::REUSE_CRT_WITNESS);
             assert!(!Toy1::<Em128s>::REUSE_CRT_WITNESS);
-            assert!(Toy1::<Em128f>::LAYOUT.label_byte_offset == 1);
-            assert!(Toy1::<Em128s>::LAYOUT.label_byte_offset == 1);
+            assert!(Toy1::<Em128f>::LAYOUT.label_row_offset == 8);
+            assert!(Toy1::<Em128s>::LAYOUT.label_row_offset == 8);
         }
 
         let w = [0x5au8];
@@ -565,27 +570,40 @@ mod tests {
         partial_witness: bool,
         chal1_binder: &'static [u8],
         chal2_binder: &'static [u8],
+        reuse_crt_witness: bool,
     }
 
-    const KAT_CASES: [KatCase; 5] = {
-        const fn case(delayed_instance: bool, partial_witness: bool, binders: bool) -> KatCase {
+    const KAT_CASES: [KatCase; 7] = {
+        const fn case(
+            delayed_instance: bool,
+            partial_witness: bool,
+            binders: bool,
+            reuse_crt_witness: bool,
+        ) -> KatCase {
             let (chal1_binder, chal2_binder): (&[u8], &[u8]) =
                 if binders { (b"chal1 binder", b"a longer chal2 binder") } else { (b"", b"") };
-            KatCase { delayed_instance, partial_witness, chal1_binder, chal2_binder }
+            KatCase { delayed_instance, partial_witness, chal1_binder, chal2_binder, reuse_crt_witness }
         }
         [
-            case(false, false, false),
-            case(true, false, false),
-            case(false, true, false),
-            case(false, false, true),
-            case(true, true, true),
+            case(false, false, false, true),
+            case(true, false, false, true),
+            case(false, true, false, true),
+            case(false, false, true, true),
+            case(true, true, true, true),
+            case(false, false, false, false),
+            case(true, true, true, false),
         ]
     };
 
     /// Prove the relation in two steps for a KAT case, and check that the proof verifies, but not with
     /// the instance bound at the wrong step or with the wrong binders.
-    fn kat_proof<P: ParamSet, const PREFIX: usize>(c: &KatCase, x: [u8; 16], w: &[u8; 32], rho: &ProveSeed) -> Vec<u8> {
-        let inst = KatToy::<P, PREFIX>(x, PhantomData);
+    fn kat_proof<P: ParamSet, const PREFIX: usize, const REUSE: bool>(
+        c: &KatCase,
+        x: [u8; 16],
+        w: &[u8; 32],
+        rho: &ProveSeed,
+    ) -> Vec<u8> {
+        let inst = KatToy::<P, PREFIX, REUSE>(x, PhantomData);
         let bound = |delayed: bool| if delayed { None } else { Some(&inst) };
         let pending = vole_gen(bound(c.delayed_instance), &w[..PREFIX], rho, c.chal1_binder);
         let proof = prove_commit(&inst, &w[PREFIX..], pending, c.chal2_binder);
@@ -616,16 +634,21 @@ mod tests {
                 let w: [u8; 32] = filled(0x20 * i as u8 + 0x11);
                 let rho: ProveSeed = filled(0x10 * i as u8);
                 let x: [u8; 16] = core::array::from_fn(|k| gf256_mul(w[2 * k], w[2 * k + 1]));
-                let (params, proof) = match (is_128f, c.partial_witness) {
-                    (true, false) => (params_name::<Em128f>(), kat_proof::<Em128f, 32>(c, x, &w, &rho)),
-                    (true, true) => (params_name::<Em128f>(), kat_proof::<Em128f, 16>(c, x, &w, &rho)),
-                    (false, false) => (params_name::<Em128s>(), kat_proof::<Em128s, 32>(c, x, &w, &rho)),
-                    (false, true) => (params_name::<Em128s>(), kat_proof::<Em128s, 16>(c, x, &w, &rho)),
+                let (params, proof) = match (is_128f, c.partial_witness, c.reuse_crt_witness) {
+                    (true, false, true) => (params_name::<Em128f>(), kat_proof::<Em128f, 32, true>(c, x, &w, &rho)),
+                    (true, true, true) => (params_name::<Em128f>(), kat_proof::<Em128f, 16, true>(c, x, &w, &rho)),
+                    (true, false, false) => (params_name::<Em128f>(), kat_proof::<Em128f, 32, false>(c, x, &w, &rho)),
+                    (true, true, false) => (params_name::<Em128f>(), kat_proof::<Em128f, 16, false>(c, x, &w, &rho)),
+                    (false, false, true) => (params_name::<Em128s>(), kat_proof::<Em128s, 32, true>(c, x, &w, &rho)),
+                    (false, true, true) => (params_name::<Em128s>(), kat_proof::<Em128s, 16, true>(c, x, &w, &rho)),
+                    (false, false, false) => (params_name::<Em128s>(), kat_proof::<Em128s, 32, false>(c, x, &w, &rho)),
+                    (false, true, false) => (params_name::<Em128s>(), kat_proof::<Em128s, 16, false>(c, x, &w, &rho)),
                 };
                 cases.push(serde_json::json!({
                     "params": params,
                     "delayed_instance": c.delayed_instance,
                     "witness_prefix_bytes": if c.partial_witness { 16 } else { 32 },
+                    "reuse_crt_witness": c.reuse_crt_witness,
                     "rho": hex(&rho),
                     "witness": hex(&w),
                     "instance": hex(&x),
@@ -641,7 +664,9 @@ mod tests {
                 knowledge of a 32-byte witness w with w[2k] * w[2k + 1] = instance[k] in GF(2^8) for each k. \
                 Each proof is generated with VOLE generation (given the instance unless delayed_instance is \
                 set, the first witness_prefix_bytes of the witness, and chal1_binder), then commit-and-prove \
-                (given the instance, the rest of the witness, and chal2_binder).",
+                (given the instance, the rest of the witness, and chal2_binder). When reuse_crt_witness is \
+                false, CRT VOLE masks use 128 separate label rows after the witness instead of reusing the \
+                first 128 witness bits.",
             "cases": cases,
         })
     }
@@ -650,9 +675,10 @@ mod tests {
     fn voleith_kat_is_generated() {
         crate::kat::check_or_regenerate("voleith_kat.json", &generate_kat(), &|key, case| {
             let witness_bytes = KatToy::<Em128f, 32>::WITNESS_BYTES;
+            let reuse = case.get("reuse_crt_witness")?.as_bool()?;
             match (key, case.get("params")?.as_str()?) {
-                ("proof", "Em128f") => Some((0, Layout::new::<Em128f>(witness_bytes, true))),
-                ("proof", "Em128s") => Some((0, Layout::new::<Em128s>(witness_bytes, true))),
+                ("proof", "Em128f") => Some((0, Layout::new::<Em128f>(witness_bytes, reuse))),
+                ("proof", "Em128s") => Some((0, Layout::new::<Em128s>(witness_bytes, reuse))),
                 _ => None,
             }
         });

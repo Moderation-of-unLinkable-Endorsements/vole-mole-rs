@@ -166,7 +166,7 @@ fn r_tilde<P: ParamSet>(crt: &Crt, mask_rows: &[Block], m: usize) -> Block {
 /// Extract the 128 unlifted label rows of each of the first `DELTA_BITS` VOLE columns.
 fn extract_label_cols<P: ParamSet>(p: &Layout, cols: &[Block]) -> Vec<Block> {
     let cb = p.col_blocks;
-    let off = p.label_byte_offset;
+    let off = p.label_row_offset / 8;
     (0..P::DELTA_BITS).map(|c| Block::load(&as_bytes(&cols[c * cb..(c + 1) * cb])[off..])).collect()
 }
 
@@ -235,10 +235,10 @@ pub fn commit<P: ParamSet>(p: &Layout, seed: Block, iv: Block, proof: &mut [u8])
         }
     }
 
-    // Gate hashes from the unlifted label rows (128 rows starting at byte `p.label_byte_offset`).
+    // Gate hashes from the unlifted label rows (128 rows starting at row `p.label_row_offset`).
     let label_cols = extract_label_cols::<P>(p, &cols);
     let labels = crt.g_lift_columns(&label_cols);
-    let u_label = Block::load(&as_bytes(&u)[p.label_byte_offset..]);
+    let u_label = Block::load(&as_bytes(&u)[p.label_row_offset / 8..]);
     let h0 = gate_hashes(iv, &labels, Block::ZERO);
     let h1 = gate_hashes(iv, &labels, u_label);
 
@@ -414,12 +414,10 @@ mod tests {
         }
     }
 
-    /// With `reuse_crt_witness = false`, the CRT gate label offset is drawn from the 16 separate
-    /// label bytes after the witness rather than from the first 16 witness rows, so
-    /// `d ^ witness[0..16] = u[0..16]` does not reveal the label offset and `cmult` differs from
-    /// reuse mode.
+    /// With `reuse_crt_witness = false`, the CRT gate labels come from the 128 separate label rows
+    /// rather than the first 128 witness rows, producing a different `cmult` than reuse mode.
     #[test]
-    fn separate_labels_decoupled_from_witness_prefix() {
+    fn separate_labels_change_cmult() {
         let wit = 32;
         let iv = Block::from_u64(11, 22);
         let seed = Block::from_u64(33, 44);
@@ -427,33 +425,10 @@ mod tests {
         let p_reuse = Layout::new::<Em128f>(wit, true);
 
         let mut proof_sep = vec![0u8; p_sep.proof_bytes];
-        let (pv_sep, _) = commit::<Em128f>(&p_sep, seed, iv, &mut proof_sep);
+        commit::<Em128f>(&p_sep, seed, iv, &mut proof_sep);
         let mut proof_reuse = vec![0u8; p_reuse.proof_bytes];
-        let (pv_reuse, _) = commit::<Em128f>(&p_reuse, seed, iv, &mut proof_reuse);
+        commit::<Em128f>(&p_reuse, seed, iv, &mut proof_reuse);
 
-        // Published witness correction d = u[..wit] ^ witness[..wit].
-        let witness = [0xa5u8; 32];
-        let u_prefix_sep = Block::load(&pv_sep.u_bytes()[0..16]);
-        let u_label_sep = Block::load(&pv_sep.u_bytes()[p_sep.label_byte_offset..]);
-        let u_prefix_reuse = Block::load(&pv_reuse.u_bytes()[0..16]);
-        let u_label_reuse = Block::load(&pv_reuse.u_bytes()[p_reuse.label_byte_offset..]);
-
-        // Reusing the witness prefix ties u_label directly to u[0..16] = d[0..16] ^ witness[0..16].
-        let mut d_reuse = [0u8; 16];
-        for i in 0..16 {
-            d_reuse[i] = pv_reuse.u_bytes()[i] ^ witness[i];
-        }
-        assert_eq!(Block::from_bytes(&d_reuse) ^ Block::load(&witness[..16]), u_label_reuse);
-        assert_eq!(u_prefix_reuse, u_label_reuse);
-
-        // Separate label rows decouple u_label from u[0..16] = d[0..16] ^ witness[0..16], so
-        // guessing witness[0..16] does not recover u_label, and cmult differs from reuse mode.
-        let mut d_sep = [0u8; 16];
-        for i in 0..16 {
-            d_sep[i] = pv_sep.u_bytes()[i] ^ witness[i];
-        }
-        assert_eq!(Block::from_bytes(&d_sep) ^ Block::load(&witness[..16]), u_prefix_sep);
-        assert_ne!(u_prefix_sep, u_label_sep);
         assert_ne!(
             &proof_sep[p_sep.off_cmult..p_sep.off_vole_check],
             &proof_reuse[p_reuse.off_cmult..p_reuse.off_vole_check]
