@@ -68,14 +68,17 @@ impl Crt {
         Crt { tables, w_crt_index, g_index }
     }
 
+    /// Lift a row by `W_CRT` (`x · W_CRT`) in constant time.
     pub fn w_crt(&self, x: Block) -> Block {
         row_lift_128(x, self.tables.w_crt_rows)
     }
 
+    /// Lift a tree mask row by `W_TREE` (`x · W_TREE`) in constant time.
     pub fn w_tree(&self, x: Block) -> Block {
         row_lift_128(x, self.tables.w_tree_rows)
     }
 
+    /// Lift a gate-hash row by `W_GATE` (`row · W_GATE`) in constant time.
     pub fn w_gate(&self, row: &[u8; N_MULT_BYTES]) -> Block {
         let (chunks, rem) = self.tables.w_gate_rows.as_chunks::<8>();
         debug_assert!(rem.is_empty());
