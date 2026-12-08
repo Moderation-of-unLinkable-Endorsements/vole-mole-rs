@@ -59,12 +59,13 @@ fn bench_ihat(c: &mut Criterion) {
     let token = pending.finalize_issue(pk, &resp).unwrap();
     for n in [1, 8, ihat::MAX_ANCHORS] {
         let anchors = anchor_set(n);
+        let config = ihat::RedeemConfig::new(&anchors, ctx_iss, ctx_red, 1).unwrap();
         g.bench_with_input(BenchmarkId::new("RedeemRequest", n), &n, |b, _| {
-            b.iter(|| black_box(token.redeem_request(&anchors, &ctx_iss, &ctx_red, &cd, &mut rng).unwrap()))
+            b.iter(|| black_box(token.redeem_request(&config, &cd, 0, &mut rng).unwrap()))
         });
-        let rreq = token.redeem_request(&anchors, &ctx_iss, &ctx_red, &cd, &mut rng).unwrap();
+        let rreq = token.redeem_request(&config, &cd, 0, &mut rng).unwrap();
         g.bench_with_input(BenchmarkId::new("FinalizeRedeem", n), &n, |b, _| {
-            b.iter(|| black_box(ihat::finalize_redeem(&anchors, &rreq, &ctx_iss, &ctx_red, &cd).unwrap()))
+            b.iter(|| black_box(ihat::finalize_redeem(&config, &rreq, &cd).unwrap()))
         });
     }
     g.finish();

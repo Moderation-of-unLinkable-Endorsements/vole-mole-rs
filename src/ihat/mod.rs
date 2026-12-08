@@ -20,10 +20,20 @@
 //!
 //! Tokens are bound to an issuance context `ctx_iss` at issuance, for example to limit the epoch in
 //! which they were issued. The redemption context `ctx_red` is chosen at redemption, for example to
-//! identify the Moderator. A token can be redeemed in any number of redemption contexts. Each
-//! redemption yields a nullifier, which is the same for every redemption of a token in the same
-//! issuance and redemption context, and unlinkable across redemption contexts. Contexts are
-//! application-defined 16-byte values that the parties agree on out of band.
+//! identify the Moderator. A token can be redeemed in any number of redemption contexts, and up to
+//! `max_shows` times within each redemption context using a `show_index` in `0..max_shows`. Each
+//! redemption yields a nullifier, which is the same for every redemption of a token with the same
+//! issuance context, redemption context, and show index, and unlinkable across different redemption
+//! contexts or show indices.
+//!
+//! # Privacy Considerations
+//!
+//! If a malicious Moderator can choose the [`AnchorSet`] or `max_shows` adaptively per Client, it
+//! can probe private Client state: shrinking or varying the Anchor Set leaks which Anchor issued
+//! the token, and varying `max_shows` leaks how many shows the Client has already used in
+//! `ctx_red` (by observing whether the Client refuses to redeem). Higher-level protocols must
+//! ensure that Clients and Moderators agree on a consistent [`RedeemConfig`] (`anchors`,
+//! `ctx_iss`, `ctx_red`, and `max_shows`) across Clients rather than allowing per-Client probing.
 //!
 //! # Example
 //!
@@ -36,6 +46,7 @@
 //!
 //! let ctx_iss: ihat::Context = *b"epoch 2026-10-06";
 //! let ctx_red: ihat::Context = *b"moderator a.test";
+//! let max_shows: ihat::ShowCount = 2;
 //!
 //! // Setup: Each Anchor generates a key pair and publishes its public key.
 //! let anchor_sks: Vec<ihat::SecretKey> = (0..3)
@@ -50,6 +61,7 @@
 //! let anchor_pks: Vec<ihat::PublicKey> =
 //!     anchor_sks.iter().map(|sk| ihat::PublicKey::new(sk.public_key().as_bytes())).collect();
 //! let anchors = ihat::AnchorSet::new(&anchor_pks).unwrap();
+//! let config = ihat::RedeemConfig::new(&anchors, ctx_iss, ctx_red, max_shows).unwrap();
 //! let mut redeemed = HashSet::new();
 //!
 //! // Issue.
@@ -65,18 +77,22 @@
 //! //
 //! // Client and Moderator agree on the digest of the challenge that triggered redemption.
 //! let challenge_digest = [1; ihat::CHALLENGE_DIGEST_BYTES];
-//! // Client: Request redemption.
-//! let request = token.redeem_request(&anchors, &ctx_iss, &ctx_red, &challenge_digest, &mut rng).unwrap();
+//! // Client: Request first redemption (show_index = 0) of up to max_shows = 2.
+//! let request0 = token.redeem_request(&config, &challenge_digest, 0, &mut rng).unwrap();
 //! // Moderator: Check the unverified nullifier before verifying the proof, then accept a valid
 //! // token and record its nullifier.
-//! let nf = ihat::parse_unverified_redeem_request(&request).expect("valid request length");
-//! assert!(!redeemed.contains(&nf));
-//! let nf = ihat::finalize_redeem(&anchors, &request, &ctx_iss, &ctx_red, &challenge_digest)
-//!     .expect("valid request");
-//! assert!(redeemed.insert(nf));
+//! let nf0 = ihat::parse_unverified_redeem_request(&request0).expect("valid request length");
+//! assert!(!redeemed.contains(&nf0));
+//! let nf0 = ihat::finalize_redeem(&config, &request0, &challenge_digest).expect("valid request");
+//! assert!(redeemed.insert(nf0));
+//!
+//! // Client: Request second redemption (show_index = 1) in the same context.
+//! let request1 = token.redeem_request(&config, &challenge_digest, 1, &mut rng).unwrap();
+//! let nf1 = ihat::finalize_redeem(&config, &request1, &challenge_digest).expect("valid request");
+//! assert!(redeemed.insert(nf1));
 //!
 //! // A replayed request has the same nullifier, so the Moderator rejects it before verifying.
-//! let nf = ihat::parse_unverified_redeem_request(&request).unwrap();
+//! let nf = ihat::parse_unverified_redeem_request(&request0).unwrap();
 //! assert!(redeemed.contains(&nf));
 //! ```
 
@@ -109,6 +125,10 @@ crate::keypair::define_keypair!("Anchor");
 
 pub const VERSION: u8 = 1;
 pub const MAX_ANCHORS: usize = 64;
+pub type ShowCount = u16;
+pub type ShowIndex = u16;
+const SHOW_INDEX_BYTES: usize = 2;
+const SHOW_INDEX_BITS: usize = 16;
 pub const NF_BYTES: usize = 24;
 pub const CTX_BYTES: usize = 16;
 pub const CHALLENGE_DIGEST_BYTES: usize = 32;
@@ -148,6 +168,8 @@ pub enum Error {
     InvalidResponse,
     SigningFailed,
     InvalidEncoding,
+    ZeroMaxShows,
+    ShowIndexOutOfRange,
 }
 
 impl core::fmt::Display for Error {
@@ -159,6 +181,8 @@ impl core::fmt::Display for Error {
             Error::InvalidResponse => "VOLE-IHAT: invalid response",
             Error::SigningFailed => "VOLE-IHAT: failed to derive signature",
             Error::InvalidEncoding => "VOLE-IHAT: invalid serialized encoding",
+            Error::ZeroMaxShows => "VOLE-IHAT: maximum shows must be positive",
+            Error::ShowIndexOutOfRange => "VOLE-IHAT: show index must be less than maximum shows",
         })
     }
 }
@@ -172,6 +196,7 @@ const COM_OFF_CTX_ISS: usize = COM_OFF_R + 25;
 const COM_OFF_NF_KEY: usize = COM_OFF_CTX_ISS + CTX_BYTES;
 const DERIVE_OFF_NF_KEY: usize = 7;
 const DERIVE_OFF_CTX_RED: usize = DERIVE_OFF_NF_KEY + 25;
+const DERIVE_OFF_SHOW_INDEX: usize = DERIVE_OFF_CTX_RED + CTX_BYTES;
 
 fn put(state: &mut State, off: usize, b: &[u8]) {
     state[off..off + b.len()].copy_from_slice(b);
@@ -186,11 +211,12 @@ fn com_state(nf_key: &NfKey, ctx_iss: &Context, r: &Opening) -> State {
     s
 }
 
-fn derive_state(nf_key: &NfKey, ctx_red: &Context) -> State {
+fn derive_state(nf_key: &NfKey, ctx_red: &Context, show_index: ShowIndex) -> State {
     let mut s = [0u8; 100];
     put(&mut s, 0, &DERIVE_DST);
     put(&mut s, DERIVE_OFF_NF_KEY, nf_key);
     put(&mut s, DERIVE_OFF_CTX_RED, ctx_red);
+    put(&mut s, DERIVE_OFF_SHOW_INDEX, &show_index.to_le_bytes());
     s
 }
 
@@ -202,8 +228,8 @@ fn commit(nf_key: &NfKey, ctx_iss: &Context, r: &Opening) -> Commitment {
     prefix(&keccak800::keccak_p800(com_state(nf_key, ctx_iss, r)))
 }
 
-fn derive(nf_key: &NfKey, ctx_red: &Context) -> Nullifier {
-    prefix(&keccak800::keccak_p800(derive_state(nf_key, ctx_red)))
+fn derive(nf_key: &NfKey, ctx_red: &Context, show_index: ShowIndex) -> Nullifier {
+    prefix(&keccak800::keccak_p800(derive_state(nf_key, ctx_red, show_index)))
 }
 
 // Shared constraints.
@@ -273,6 +299,7 @@ struct RedeemInstance<'a> {
     ctx_iss: Context,
     ctx_red: Context,
     challenge_digest: ChallengeDigest,
+    max_shows: ShowCount,
 }
 
 impl RedeemInstance<'_> {
@@ -282,7 +309,11 @@ impl RedeemInstance<'_> {
         for pk in self.anchors {
             h.update(pk.digest());
         }
-        h.update(&self.nf).update(&self.ctx_iss).update(&self.ctx_red).update(&self.challenge_digest);
+        h.update(&self.nf)
+            .update(&self.ctx_iss)
+            .update(&self.ctx_red)
+            .update(&self.challenge_digest)
+            .update(&self.max_shows.to_le_bytes());
     }
 }
 
@@ -353,6 +384,58 @@ impl<'a> AnchorSet<'a> {
             found |= eq;
         }
         if bool::from(found) { Ok(i as usize) } else { Err(Error::InvalidToken) }
+    }
+}
+
+/// Parameters agreed upon out of band by the Client and Moderator for token redemption.
+///
+/// # Privacy Considerations
+///
+/// Allowing an untrusted Moderator to vary `anchors` or `max_shows` per Client creates a privacy
+/// probing vector: shrinking or varying `anchors` can narrow down which Anchor issued the token,
+/// and varying `max_shows` can reveal how many shows a Client has already used in `ctx_red` based
+/// on whether the Client refuses to redeem. Higher-level protocols should ensure that `anchors`
+/// and `max_shows` are fixed or authenticated across Clients rather than chosen adaptively per
+/// request.
+#[derive(Clone, Copy)]
+pub struct RedeemConfig<'a> {
+    anchors: &'a AnchorSet<'a>,
+    ctx_iss: Context,
+    ctx_red: Context,
+    max_shows: ShowCount,
+}
+
+impl<'a> RedeemConfig<'a> {
+    /// Construct a redemption configuration for `anchors`, `ctx_iss`, `ctx_red`, and per-context
+    /// show limit `max_shows`.
+    ///
+    /// Returns [`Error::ZeroMaxShows`] if `max_shows` is 0.
+    pub fn new(
+        anchors: &'a AnchorSet<'a>,
+        ctx_iss: Context,
+        ctx_red: Context,
+        max_shows: ShowCount,
+    ) -> Result<Self, Error> {
+        if max_shows == 0 {
+            return Err(Error::ZeroMaxShows);
+        }
+        Ok(Self { anchors, ctx_iss, ctx_red, max_shows })
+    }
+
+    pub fn anchors(&self) -> &'a AnchorSet<'a> {
+        self.anchors
+    }
+
+    pub fn ctx_iss(&self) -> &Context {
+        &self.ctx_iss
+    }
+
+    pub fn ctx_red(&self) -> &Context {
+        &self.ctx_red
+    }
+
+    pub fn max_shows(&self) -> ShowCount {
+        self.max_shows
     }
 }
 
