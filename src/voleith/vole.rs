@@ -163,6 +163,13 @@ fn r_tilde<P: ParamSet>(crt: &Crt, mask_rows: &[Block], m: usize) -> Block {
     Block::from_u128(out)
 }
 
+/// Extract the 128 unlifted label rows of each of the first `DELTA_BITS` VOLE columns.
+fn extract_label_cols<P: ParamSet>(p: &Layout, cols: &[Block]) -> Vec<Block> {
+    let cb = p.col_blocks;
+    let off = p.label_byte_offset;
+    (0..P::DELTA_BITS).map(|c| Block::load(&as_bytes(&cols[c * cb..(c + 1) * cb])[off..])).collect()
+}
+
 /// Extract unlifted `r_tilde` rows starting at `p.corr_rows`, and lift + transpose rows
 /// `0..p.corr_rows` via `W_CRT`.
 fn lift_and_extract_masks<P: ParamSet>(p: &Layout, crt: &Crt, cols: &[Block]) -> (Vec<Block>, [Block; N_MASK]) {
@@ -228,11 +235,12 @@ pub fn commit<P: ParamSet>(p: &Layout, seed: Block, iv: Block, proof: &mut [u8])
         }
     }
 
-    // Gate hashes from the unlifted label rows (the first 128 rows).
-    let label_cols: Vec<Block> = (0..P::DELTA_BITS).map(|c| cols[c * cb]).collect();
+    // Gate hashes from the unlifted label rows (128 rows starting at byte `p.label_byte_offset`).
+    let label_cols = extract_label_cols::<P>(p, &cols);
     let labels = crt.g_lift_columns(&label_cols);
+    let u_label = Block::load(&as_bytes(&u)[p.label_byte_offset..]);
     let h0 = gate_hashes(iv, &labels, Block::ZERO);
-    let h1 = gate_hashes(iv, &labels, u[0]);
+    let h1 = gate_hashes(iv, &labels, u_label);
 
     let (v, r_tildes) = lift_and_extract_masks::<P>(p, crt, &cols);
     drop(cols);
@@ -312,7 +320,7 @@ pub fn reconstruct<P: ParamSet>(p: &Layout, iv: Block, proof: &[u8]) -> Option<(
         small_vole(true, k, &keys, iv, (1 << 31) + i as u32, cb, q, &mut accum);
     }
 
-    let label_cols: Vec<Block> = (0..P::DELTA_BITS).map(|c| cols[c * cb]).collect();
+    let label_cols = extract_label_cols::<P>(p, &cols);
     let labels = crt.g_lift_columns(&label_cols);
     let h = gate_hashes(iv, &labels, Block::ZERO);
 
@@ -338,52 +346,117 @@ mod tests {
     use super::*;
     use crate::voleith::params::{Em128f, Em128s};
 
-    fn vole_correlation<P: ParamSet>() {
-        for witness_bytes in [256, 343] {
-            let p = Layout::new::<P>(witness_bytes);
-            let iv = Block::from_u64(11, 22);
-            let seed = Block::from_u64(33, 44);
-            let mut proof = vec![0u8; p.proof_bytes];
-            let (pv, check) = commit::<P>(&p, seed, iv, &mut proof);
-            // Find an openable delta.
-            let mut delta = [0u8; 16];
-            let mut t = 0u32;
-            loop {
-                t += 1;
-                for (i, b) in delta.iter_mut().enumerate().take(15) {
-                    *b = (t.wrapping_mul(2654435761) >> (i % 4 * 8)) as u8 ^ i as u8;
-                }
-                if bavc::open::<P>(&pv.com, &delta, &mut proof[p.off_open..p.off_open + P::OPEN_BYTES]) {
-                    break;
-                }
+    fn find_openable_delta<P: ParamSet>(p: &Layout, pv: &ProverVole, proof: &mut [u8]) {
+        let mut delta = [0u8; 16];
+        let mut t = 0u32;
+        loop {
+            t += 1;
+            for (i, b) in delta.iter_mut().enumerate().take(15) {
+                *b = (t.wrapping_mul(2654435761) >> (i % 4 * 8)) as u8 ^ i as u8;
             }
-            proof[p.off_delta..p.off_delta + 16].copy_from_slice(&delta);
-            let (vv, check2) = reconstruct::<P>(&p, iv, &proof).unwrap();
-            assert_eq!(check, check2);
-            // q = v + u·Delta on the corrected rows, with u the witness-row bits of the first VOLE.
-            let ub = pv.u_bytes();
-            for r in 0..p.corr_rows {
-                let ubit = (ub[r / 8] >> (r % 8)) & 1;
-                let want = pv.v[r] ^ if ubit == 1 { vv.delta } else { Block::ZERO };
-                assert_eq!(vv.q[r], want, "witness_bytes={witness_bytes} row {r}");
-            }
-            for m in 0..N_MASK {
-                assert_eq!(
-                    vv.q_mask[m],
-                    pv.v_mask[m] ^ gf128::mul(pv.u_mask[m], vv.delta),
-                    "witness_bytes={witness_bytes} mask {m}"
-                );
+            if bavc::open::<P>(&pv.com, &delta, &mut proof[p.off_open..p.off_open + P::OPEN_BYTES]) {
+                proof[p.off_delta..p.off_delta + 16].copy_from_slice(&delta);
+                return;
             }
         }
     }
 
-    #[test]
-    fn vole_correlation_128f() {
-        vole_correlation::<Em128f>();
+    fn vole_correlation<P: ParamSet>(witness_bytes: usize, reuse_crt_witness: bool) {
+        let p = Layout::new::<P>(witness_bytes, reuse_crt_witness);
+        let iv = Block::from_u64(11, 22);
+        let seed = Block::from_u64(33, 44);
+        let mut proof = vec![0u8; p.proof_bytes];
+        let (pv, check) = commit::<P>(&p, seed, iv, &mut proof);
+        find_openable_delta::<P>(&p, &pv, &mut proof);
+        let (vv, check2) = reconstruct::<P>(&p, iv, &proof).unwrap();
+        assert_eq!(check, check2);
+        // q = v + u·Delta on all corrected rows (witness rows plus separate label rows, if any).
+        let ub = pv.u_bytes();
+        for r in 0..p.corr_rows {
+            let ubit = (ub[r / 8] >> (r % 8)) & 1;
+            let want = pv.v[r] ^ if ubit == 1 { vv.delta } else { Block::ZERO };
+            assert_eq!(vv.q[r], want, "witness_bytes={witness_bytes}, reuse={reuse_crt_witness}, row {r}");
+        }
+        for m in 0..N_MASK {
+            assert_eq!(
+                vv.q_mask[m],
+                pv.v_mask[m] ^ gf128::mul(pv.u_mask[m], vv.delta),
+                "witness_bytes={witness_bytes}, reuse={reuse_crt_witness}, mask {m}"
+            );
+        }
     }
 
     #[test]
-    fn vole_correlation_128s() {
-        vole_correlation::<Em128s>();
+    fn vole_correlation_128f_reuse() {
+        for wit in [16, 19, 256, 343] {
+            vole_correlation::<Em128f>(wit, true);
+        }
+    }
+
+    #[test]
+    fn vole_correlation_128s_reuse() {
+        for wit in [16, 19, 256, 343] {
+            vole_correlation::<Em128s>(wit, true);
+        }
+    }
+
+    #[test]
+    fn vole_correlation_128f_separate_labels() {
+        for wit in [1, 8, 16, 19, 256, 343] {
+            vole_correlation::<Em128f>(wit, false);
+        }
+    }
+
+    #[test]
+    fn vole_correlation_128s_separate_labels() {
+        for wit in [1, 8, 16, 19, 256, 343] {
+            vole_correlation::<Em128s>(wit, false);
+        }
+    }
+
+    /// With `reuse_crt_witness = false`, the CRT gate label offset is drawn from the 16 separate
+    /// label bytes after the witness rather than from the first 16 witness rows, so
+    /// `d ^ witness[0..16] = u[0..16]` does not reveal the label offset and `cmult` differs from
+    /// reuse mode.
+    #[test]
+    fn separate_labels_decoupled_from_witness_prefix() {
+        let wit = 32;
+        let iv = Block::from_u64(11, 22);
+        let seed = Block::from_u64(33, 44);
+        let p_sep = Layout::new::<Em128f>(wit, false);
+        let p_reuse = Layout::new::<Em128f>(wit, true);
+
+        let mut proof_sep = vec![0u8; p_sep.proof_bytes];
+        let (pv_sep, _) = commit::<Em128f>(&p_sep, seed, iv, &mut proof_sep);
+        let mut proof_reuse = vec![0u8; p_reuse.proof_bytes];
+        let (pv_reuse, _) = commit::<Em128f>(&p_reuse, seed, iv, &mut proof_reuse);
+
+        // Published witness correction d = u[..wit] ^ witness[..wit].
+        let witness = [0xa5u8; 32];
+        let u_prefix_sep = Block::load(&pv_sep.u_bytes()[0..16]);
+        let u_label_sep = Block::load(&pv_sep.u_bytes()[p_sep.label_byte_offset..]);
+        let u_prefix_reuse = Block::load(&pv_reuse.u_bytes()[0..16]);
+        let u_label_reuse = Block::load(&pv_reuse.u_bytes()[p_reuse.label_byte_offset..]);
+
+        // Reusing the witness prefix ties u_label directly to u[0..16] = d[0..16] ^ witness[0..16].
+        let mut d_reuse = [0u8; 16];
+        for i in 0..16 {
+            d_reuse[i] = pv_reuse.u_bytes()[i] ^ witness[i];
+        }
+        assert_eq!(Block::from_bytes(&d_reuse) ^ Block::load(&witness[..16]), u_label_reuse);
+        assert_eq!(u_prefix_reuse, u_label_reuse);
+
+        // Separate label rows decouple u_label from u[0..16] = d[0..16] ^ witness[0..16], so
+        // guessing witness[0..16] does not recover u_label, and cmult differs from reuse mode.
+        let mut d_sep = [0u8; 16];
+        for i in 0..16 {
+            d_sep[i] = pv_sep.u_bytes()[i] ^ witness[i];
+        }
+        assert_eq!(Block::from_bytes(&d_sep) ^ Block::load(&witness[..16]), u_prefix_sep);
+        assert_ne!(u_prefix_sep, u_label_sep);
+        assert_ne!(
+            &proof_sep[p_sep.off_cmult..p_sep.off_vole_check],
+            &proof_reuse[p_reuse.off_cmult..p_reuse.off_vole_check]
+        );
     }
 }

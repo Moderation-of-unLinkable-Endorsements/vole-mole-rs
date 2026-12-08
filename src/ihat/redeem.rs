@@ -33,6 +33,8 @@ impl Relation for RedeemRelation<'_> {
     type Params = VoleithParams;
     const WITNESS_BYTES: usize = REDEEM_WITNESS_BYTES;
     const DST: Dst = REDEEM_PROOF_DST;
+    // The witness starts with the 16-byte uniform commitment opening `r` (`REDEEM_WIT_OFF_R = 0`, `R_BYTES = 16`).
+    const REUSE_CRT_WITNESS: bool = true;
 
     fn hash_instance(&self, h: &mut Shake128) {
         self.0.hash(h);

@@ -32,6 +32,8 @@ impl Relation for IssueRelation {
     type Params = VoleithParams;
     const WITNESS_BYTES: usize = ISSUE_WITNESS_BYTES;
     const DST: Dst = ISSUE_PROOF_DST;
+    // The witness starts with the 16-byte uniform commitment opening `r` (`ISSUE_WIT_OFF_R = 0`, `R_BYTES = 16`).
+    const REUSE_CRT_WITNESS: bool = true;
 
     fn hash_instance(&self, h: &mut Shake128) {
         h.update(&self.t).update(&self.ctx_iss);

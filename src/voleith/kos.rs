@@ -94,7 +94,7 @@ fn absorb(h: &[Block; 4], hasher: &mut Shake128) {
     }
 }
 
-/// `u` is the witness part of the first VOLE's u (corr_rows bits), `v` the corr_rows tags.
+/// `u` is the corrected part of the first VOLE's u (`corr_rows` bits), `v` the `corr_rows` tags.
 pub fn sender(
     chal: &[u8],
     u: &[u8],
