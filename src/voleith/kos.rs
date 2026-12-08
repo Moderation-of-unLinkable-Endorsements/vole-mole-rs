@@ -65,6 +65,8 @@ fn hash_rows(ch: &Challenge, rows: &[Block], mask: &[Block]) -> [Block; 5] {
 fn hash_bits(ch: &Challenge, u: &[u8], mask: &[Block]) -> [Block; 5] {
     // The challenge is public, but `u` is secret. Don't index a table with its bytes:
     // the proof publishes `u ^ witness`, so leaking `u` can expose witness bits.
+    // `N_EXTRA` (`QS_DEGREE - 1`) is the number of extra mask rows appended to the KOS hash;
+    // the unrolled `mask[0..7]` / `mask[7]` accumulation and `k8` step below assume `N_EXTRA == 8`.
     const { assert!(N_EXTRA == 8) };
     core::array::from_fn(|i| {
         let k = &ch.keys[i];
