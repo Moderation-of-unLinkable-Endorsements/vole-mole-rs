@@ -14,20 +14,12 @@
 
 //! Known-answer tests.
 
+use serde_json::{Value, json};
+
 use super::*;
+use crate::circuit::keccak800::{NUM_COMMITTED_STATES, SEGMENT_START};
 use crate::kat::*;
-
-fn pending_fields(t: &PendingToken) -> (Nullifier, Opening, Commitment) {
-    (t.nf, t.r, t.c)
-}
-
-fn issue_witness(t: &PendingToken, ctx_iss: &Context) -> Vec<u8> {
-    issue::encode_issue_witness(&t.nf, ctx_iss, t.t_init, &t.r)
-}
-
-fn pending_spend(p: &PendingSpend) -> (Nullifier, Credits, Opening) {
-    (p.nf, p.t, p.r)
-}
+use crate::voleith::params::QS_DEGREE;
 
 fn spend_witness(tok: &Token, p: &PendingSpend, d: Credits, ctx_iss: &Context) -> Vec<u8> {
     let st = spend::SpendState {
@@ -41,69 +33,6 @@ fn spend_witness(tok: &Token, p: &PendingSpend, d: Credits, ctx_iss: &Context) -
         r_next: p.r,
     };
     spend::encode_spend_witness(&st, d, ctx_iss)
-}
-
-#[test]
-fn act_kat() {
-    let recs = records(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/act_kat.txt")));
-    let mut it = recs.iter();
-    let mut cases = 0;
-    while let Some(r) = it.next() {
-        let seed = arr(get(r, "issue_seed"));
-        let ctx_iss = arr(get(r, "ctx_iss"));
-        let t_init: u64 = get(r, "t_init").parse().unwrap();
-        let sk = SecretKey::new(&arr(get(r, "issuer_sk")));
-        let pk = sk.public_key();
-
-        let (pending, req) = issue::issue_request_with_seed(t_init, &ctx_iss, &seed).unwrap();
-        let (nf, opening, c) = pending_fields(&pending);
-        assert_eq!(nf.to_vec(), unhex(get(r, "nf")), "case {cases}: nf");
-        assert_eq!(opening.to_vec(), unhex(get(r, "r")), "case {cases}: r");
-        assert_eq!(c.to_vec(), unhex(get(r, "commitment")), "case {cases}: commitment");
-        let w = issue_witness(&pending, &ctx_iss);
-        assert_eq!(w, unhex(get(r, "issue_witness")), "case {cases}: issue_witness");
-        check_request(
-            &format!("case {cases}: issue_request"),
-            &req,
-            &unhex(get(r, "issue_request")),
-            COMMITMENT_BYTES,
-            Layout::new::<VoleithParams>(w.len()),
-        );
-        let resp = issue_response(&sk, &req, t_init, &ctx_iss).unwrap().expect("issue proof verifies");
-        assert_eq!(resp.to_vec(), unhex(get(r, "issue_response")), "case {cases}: issue_response");
-        let mut token = pending.finalize_issue(pk, &resp).unwrap();
-
-        let n: usize = get(r, "spend_count").parse().unwrap();
-        for j in 0..n {
-            let s = it.next().unwrap();
-            let d: u64 = get(s, "d").parse().unwrap();
-            let refund: u64 = get(s, "refund").parse().unwrap();
-            let prev = token.clone();
-            let (pend, sreq) = token.spend_request_with_seed(pk, d, &ctx_iss, &arr(get(s, "spend_seed"))).unwrap();
-            let (nf_next, t_next, r_next) = pending_spend(&pend);
-            assert_eq!(nf_next.to_vec(), unhex(get(s, "nf_next")), "case {cases}.{j}: nf_next");
-            assert_eq!(t_next, get(s, "t_next").parse::<u64>().unwrap());
-            assert_eq!(r_next.to_vec(), unhex(get(s, "r_next")));
-            let sw = spend_witness(&prev, &pend, d, &ctx_iss);
-            assert_eq!(sw, unhex(get(s, "spend_witness")), "case {cases}.{j}: spend_witness");
-            check_request(
-                &format!("case {cases}.{j}: spend_request"),
-                &sreq,
-                &unhex(get(s, "spend_request")),
-                NF_BYTES + CREDIT_BYTES + COMMITMENT_BYTES,
-                Layout::new::<VoleithParams>(sw.len()),
-            );
-            let sr = spend_response(&sk, &sreq, &ctx_iss, refund).expect("spend proof verifies");
-            assert_eq!(sr.nf, prev.nf);
-            assert_eq!(sr.d, d);
-            assert_eq!(sr.response, unhex(get(s, "spend_response")), "case {cases}.{j}: spend_response");
-            token = pend.finalize_spend(pk, &sr.response).unwrap();
-            assert_eq!(token.credit(), t_next);
-            assert_eq!(token.refund(), refund);
-        }
-        cases += 1;
-    }
-    assert_eq!(cases, 3);
 }
 
 struct KatSpend {
@@ -153,25 +82,8 @@ fn kat_cases() -> Vec<KatCase> {
     ]
 }
 
-fn generate_kat() -> String {
-    use crate::circuit::keccak800::{NUM_COMMITTED_STATES, SEGMENT_START};
-    use crate::voleith::params::QS_DEGREE;
-    use std::fmt::Write as _;
-
-    let mut out = String::new();
-    writeln!(out, "# VOLE-ACT v{VERSION} issuance and spend KATs.").unwrap();
-    writeln!(out, "# QuickSilver degrees: issuance {QS_DEGREE}, spend {QS_DEGREE}.").unwrap();
-    let states: String = SEGMENT_START[1..=NUM_COMMITTED_STATES].iter().map(|s| format!(" s{s}")).collect();
-    writeln!(out, "# Committed states:{states}.").unwrap();
-    writeln!(out, "# Witness bytes: issuance {}, spend {}.", issue::ISSUE_WITNESS_BYTES, spend::SPEND_WITNESS_BYTES)
-        .unwrap();
-    writeln!(out, "# Proof bytes: issuance {ISSUE_PROOF_BYTES}, spend {SPEND_PROOF_BYTES}.").unwrap();
-    out.push_str(
-        "# Fields are hex bytes, except t_init, spend_count, d, refund, and t_next (decimal).\n\
-         # issuer_sk is a compact test-only UOV key. Each token is spent spend_count times; each\n\
-         # spend after the first spends the change token of the previous one.\n",
-    );
-
+fn generate_kat() -> Value {
+    let mut cases = vec![];
     for (i, kat) in kat_cases().iter().enumerate() {
         let sk = SecretKey::new(&kat.issuer_sk);
         let pk = sk.public_key();
@@ -181,25 +93,10 @@ fn generate_kat() -> String {
             .unwrap_or_else(|| panic!("issuance proof of case {i} verifies"));
         let (nf, r) = (pending.nf, pending.r);
         let mut token = pending.finalize_issue(pk, &response).expect("issuance finalizes");
-        write!(
-            out,
-            "\nissue_seed {}\nctx_iss {}\nt_init {}\nissuer_sk {}\nnf {}\nr {}\ncommitment {}\nissue_witness {}\nissue_request {}\nissue_response {}\nspend_count {}\n",
-            hex(&kat.issue_seed),
-            hex(&kat.ctx_iss),
-            kat.t_init,
-            hex(&kat.issuer_sk),
-            hex(&nf),
-            hex(&r),
-            hex(&commit(&nf, &kat.ctx_iss, kat.t_init, &r)),
-            hex(&issue::encode_issue_witness(&nf, &kat.ctx_iss, kat.t_init, &r)),
-            hex(&request),
-            hex(&response),
-            kat.spends.len(),
-        )
-        .unwrap();
 
         // Each spend must use a distinct seed, so that no nullifier repeats.
         let mut nullifiers = std::collections::HashSet::from([nf]);
+        let mut spends = vec![];
         for s in &kat.spends {
             let prev = token.clone();
             let (pend, request) = token.spend_request_with_seed(pk, s.d, &kat.ctx_iss, &s.seed).unwrap();
@@ -211,25 +108,58 @@ fn generate_kat() -> String {
             let (nf_next, t_next, r_next) = (pend.nf, pend.t, pend.r);
             token = pend.finalize_spend(pk, &resp.response).expect("spend finalizes");
             assert!(token.credit() == t_next && token.refund() == s.refund);
-            write!(
-                out,
-                "\nspend_seed {}\nd {}\nrefund {}\nnf_next {}\nt_next {t_next}\nr_next {}\nspend_witness {}\nspend_request {}\nspend_response {}\n",
-                hex(&s.seed),
-                s.d,
-                s.refund,
-                hex(&nf_next),
-                hex(&r_next),
-                hex(&witness),
-                hex(&request),
-                hex(&resp.response),
-            )
-            .unwrap();
+            spends.push(json!({
+                "spend_seed": hex(&s.seed),
+                "d": s.d,
+                "refund": s.refund,
+                "nf_next": hex(&nf_next),
+                "t_next": t_next,
+                "r_next": hex(&r_next),
+                "spend_witness": hex(&witness),
+                "spend_request": hex(&request),
+                "spend_response": hex(&resp.response),
+            }));
         }
+
+        cases.push(json!({
+            "issue_seed": hex(&kat.issue_seed),
+            "ctx_iss": hex(&kat.ctx_iss),
+            "t_init": kat.t_init,
+            "issuer_sk": hex(&kat.issuer_sk),
+            "nf": hex(&nf),
+            "r": hex(&r),
+            "commitment": hex(&commit(&nf, &kat.ctx_iss, kat.t_init, &r)),
+            "issue_witness": hex(&issue::encode_issue_witness(&nf, &kat.ctx_iss, kat.t_init, &r)),
+            "issue_request": hex(&request),
+            "issue_response": hex(&response),
+            "spends": spends,
+        }));
     }
-    out
+
+    json!({
+        "description": "VOLE-ACT issuance and spend known-answer tests, generated by src/act/tests.rs. Byte \
+            strings are hex encoded, and credit amounts (t_init, d, refund, t_next) are numbers. issuer_sk is \
+            the Issuer's compact secret key. The token is spent once for each entry of spends, and each spend \
+            after the first spends the change token of the previous one.",
+        "version": VERSION,
+        "voleith_params": params_name::<VoleithParams>(),
+        "qs_degree": QS_DEGREE,
+        "committed_states": &SEGMENT_START[1..=NUM_COMMITTED_STATES],
+        "issue_witness_bytes": issue::ISSUE_WITNESS_BYTES,
+        "issue_proof_bytes": ISSUE_PROOF_BYTES,
+        "spend_witness_bytes": spend::SPEND_WITNESS_BYTES,
+        "spend_proof_bytes": SPEND_PROOF_BYTES,
+        "cases": cases,
+    })
 }
 
 #[test]
 fn act_kat_is_generated() {
-    check_or_regenerate("act_kat.txt", &generate_kat());
+    check_or_regenerate("act_kat.json", &generate_kat(), &|key, _| match key {
+        "issue_request" => Some((COMMITMENT_BYTES, Layout::new::<VoleithParams>(issue::ISSUE_WITNESS_BYTES))),
+        "spend_request" => {
+            Some((NF_BYTES + CREDIT_BYTES + COMMITMENT_BYTES, Layout::new::<VoleithParams>(spend::SPEND_WITNESS_BYTES)))
+        }
+        _ => None,
+    });
 }
