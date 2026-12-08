@@ -253,14 +253,14 @@ impl Qs for Prover<'_> {
 
     #[inline(always)]
     fn bit_lift<const D: usize, const E: usize>(&self, a: &PBit<D>) -> PBit<E> {
-        debug_assert!(E >= D);
+        const { assert!(E >= D) };
         let s = E - D;
         PBit { mac: core::array::from_fn(|i| if i >= s { a.mac[i - s] } else { Block::ZERO }), v: a.v }
     }
 
     #[inline(always)]
     fn bit_mul<const A: usize, const B: usize, const C: usize>(&self, a: &PBit<A>, b: &PBit<B>) -> PBit<C> {
-        debug_assert_eq!(C, A + B);
+        const { assert!(C == A + B) };
         let mut acc = [Wide::zero(); C];
         poly_mul_into(&a.mac, &b.mac, &mut acc);
         for i in 0..A {
@@ -279,7 +279,7 @@ impl Qs for Prover<'_> {
 
     #[inline(always)]
     fn bit_val_mul<const A: usize, const B: usize, const C: usize>(&self, a: &PBit<A>, b: &PVal<B>) -> PVal<C> {
-        debug_assert_eq!(C, A + B);
+        const { assert!(C == A + B) };
         let mut acc = [Wide::zero(); C];
         poly_mul_into(&a.mac, &b.c, &mut acc);
         for i in 0..A {
@@ -304,14 +304,14 @@ impl Qs for Prover<'_> {
 
     #[inline(always)]
     fn val_lift<const D: usize, const E: usize>(&self, a: &PVal<D>) -> PVal<E> {
-        debug_assert!(E >= D);
+        const { assert!(E >= D) };
         let s = E - D;
         PVal { c: core::array::from_fn(|i| if i >= s { a.c[i - s] } else { Block::ZERO }), top: a.top }
     }
 
     #[inline(always)]
     fn val_mul<const A: usize, const B: usize, const C: usize>(&self, a: &PVal<A>, b: &PVal<B>) -> PVal<C> {
-        debug_assert_eq!(C, A + B);
+        const { assert!(C == A + B) };
         let mut acc = [Wide::zero(); C];
         poly_mul_into(&a.c, &b.c, &mut acc);
         for i in 0..A {
@@ -346,7 +346,7 @@ impl Qs for Prover<'_> {
 
     #[inline(always)]
     fn add_constraint<const D: usize>(&mut self, x: &PVal<D>) {
-        debug_assert!(D <= QS_DEGREE);
+        const { assert!(D <= QS_DEGREE) };
         debug_assert!(x.top.is_zero(), "unsatisfied constraint");
         let s = QS_DEGREE - D;
         for i in 0..D {
@@ -403,6 +403,7 @@ impl Qs for Verifier<'_> {
 
     #[inline(always)]
     fn bit_const<const D: usize>(&self, b: bool) -> Block {
+        const { assert!(D <= QS_DEGREE) };
         self.delta_pow[D] & Block::mask(b as u64)
     }
 
@@ -413,16 +414,19 @@ impl Qs for Verifier<'_> {
 
     #[inline(always)]
     fn bit_add_one<const D: usize>(&self, a: &Block) -> Block {
+        const { assert!(D <= QS_DEGREE) };
         *a ^ self.delta_pow[D]
     }
 
     #[inline(always)]
     fn bit_lift<const D: usize, const E: usize>(&self, a: &Block) -> Block {
+        const { assert!(E >= D && E - D <= QS_DEGREE) };
         if E == D { *a } else { mul(*a, self.delta_pow[E - D]) }
     }
 
     #[inline(always)]
     fn bit_mul<const A: usize, const B: usize, const C: usize>(&self, a: &Block, b: &Block) -> Block {
+        const { assert!(C == A + B) };
         mul(*a, *b)
     }
 
@@ -433,11 +437,13 @@ impl Qs for Verifier<'_> {
 
     #[inline(always)]
     fn bit_val_mul<const A: usize, const B: usize, const C: usize>(&self, a: &Block, b: &Block) -> Block {
+        const { assert!(C == A + B) };
         mul(*a, *b)
     }
 
     #[inline(always)]
     fn val_const<const D: usize>(&self, c: Block) -> Block {
+        const { assert!(D <= QS_DEGREE) };
         if D == 0 { c } else { mul(c, self.delta_pow[D]) }
     }
 
@@ -448,11 +454,13 @@ impl Qs for Verifier<'_> {
 
     #[inline(always)]
     fn val_lift<const D: usize, const E: usize>(&self, a: &Block) -> Block {
+        const { assert!(E >= D && E - D <= QS_DEGREE) };
         if E == D { *a } else { mul(*a, self.delta_pow[E - D]) }
     }
 
     #[inline(always)]
     fn val_mul<const A: usize, const B: usize, const C: usize>(&self, a: &Block, b: &Block) -> Block {
+        const { assert!(C == A + B) };
         mul(*a, *b)
     }
 
@@ -472,6 +480,7 @@ impl Qs for Verifier<'_> {
 
     #[inline(always)]
     fn add_constraint<const D: usize>(&mut self, x: &Block) {
+        const { assert!(D <= QS_DEGREE) };
         let y = if D == QS_DEGREE { *x } else { mul(*x, self.delta_pow[QS_DEGREE - D]) };
         self.h.set(0, y);
         self.h.next();

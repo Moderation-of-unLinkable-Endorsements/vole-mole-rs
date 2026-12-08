@@ -65,6 +65,7 @@ fn hash_rows(ch: &Challenge, rows: &[Block], mask: &[Block]) -> [Block; 5] {
 fn hash_bits(ch: &Challenge, u: &[u8], mask: &[Block]) -> [Block; 5] {
     // The challenge is public, but `u` is secret. Don't index a table with its bytes:
     // the proof publishes `u ^ witness`, so leaking `u` can expose witness bits.
+    const { assert!(N_EXTRA == 8) };
     core::array::from_fn(|i| {
         let k = &ch.keys[i];
         let k8 = k.pow(8);

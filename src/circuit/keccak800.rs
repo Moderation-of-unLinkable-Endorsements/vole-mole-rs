@@ -293,6 +293,7 @@ pub const fn input_map(ranges: &[(usize, usize, usize)]) -> InputMap {
         let (s, w, n) = ranges[k];
         let mut i = 0;
         while i < n {
+            assert!(map[s + i] == -1);
             map[s + i] = (w + i) as i32;
             i += 1;
         }
