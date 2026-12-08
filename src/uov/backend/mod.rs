@@ -16,7 +16,10 @@
 
 use subtle::{Choice, ConditionallySelectable};
 
-/// Constant-time multiplication in GF(256).
+/// Multiplication in GF(256) for `const` reduction-table generation and tests.
+///
+/// Runtime GF(256) multiplication in [`soft::Soft::mul_u8`] uses `subtle` instead so the compiler
+/// cannot fold secret bit selections into branches or conditional moves.
 pub(super) const fn gf_mul(a: u8, b: u8) -> u8 {
     let mut r = 0u8;
     let mut a = a;

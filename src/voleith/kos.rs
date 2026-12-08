@@ -63,6 +63,8 @@ fn hash_rows(ch: &Challenge, rows: &[Block], mask: &[Block]) -> [Block; 5] {
 
 /// Hash the bits of `u` (LSB first) followed by the first N_EXTRA masks.
 fn hash_bits(ch: &Challenge, u: &[u8], mask: &[Block]) -> [Block; 5] {
+    // The challenge is public, but `u` is secret. Don't index a table with its bytes:
+    // the proof publishes `u ^ witness`, so leaking `u` can expose witness bits.
     core::array::from_fn(|i| {
         let k = &ch.keys[i];
         let k8 = k.pow(8);

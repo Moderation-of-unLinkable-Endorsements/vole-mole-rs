@@ -351,6 +351,9 @@ impl Block {
     /// All ones if `choice` is true, zero if it's false.
     #[inline(always)]
     fn from_choice(choice: Choice) -> Block {
+        // Keep this on the `Choice` path: subtle's `core_hint_black_box` feature puts an
+        // optimizer barrier on the input bit. Building the mask directly from the raw bit
+        // with wrapping subtraction would bypass it.
         Block(imp::splat_u64(u64::conditional_select(&0, &u64::MAX, choice)))
     }
     /// All ones if `bit` is 1, zero if it's 0. `bit` must be 0 or 1.
