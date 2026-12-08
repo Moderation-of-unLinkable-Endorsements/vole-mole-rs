@@ -95,39 +95,43 @@ pub(super) fn issue_request_with_seed(
 }
 
 /// Respond to an issue request for `t_init` credits and the issuance context with the Issuer's
-/// secret key. Returns `Ok(None)` if the request is invalid, i.e., its proof doesn't verify for
-/// `t_init` and `ctx_iss`.
+/// secret key.
 ///
-/// Returns [`Error::ZeroInitialCredit`] if `t_init` is 0.
+/// Returns [`Error::ZeroInitialCredit`] if `t_init` is 0, [`Error::InvalidRequest`] if the request
+/// has the wrong length or its proof doesn't verify for `t_init` and `ctx_iss`, and
+/// [`Error::SigningFailed`] if signature derivation fails.
 pub fn issue_response(
     sk: &SecretKey,
     request: &[u8],
     t_init: Credits,
     ctx_iss: &Context,
-) -> Result<Option<IssueResponse>, Error> {
+) -> Result<IssueResponse, Error> {
     if t_init == 0 {
         return Err(Error::ZeroInitialCredit);
     }
     if request.len() != ISSUE_REQUEST_BYTES {
-        return Ok(None);
+        return Err(Error::InvalidRequest);
     }
     let c: Commitment = request[..COMMITMENT_BYTES].try_into().unwrap();
     if !voleith::verify(&IssueRelation { c, t_init, ctx_iss: *ctx_iss }, &request[COMMITMENT_BYTES..]) {
-        return Ok(None);
+        return Err(Error::InvalidRequest);
     }
-    Ok(sk.derive_preimage(&tag(&c, 0)).ok())
+    sk.derive_preimage(&tag(&c, 0)).map_err(|_| Error::SigningFailed)
 }
 
 impl PendingToken {
-    /// Finalize issuance with the Issuer's public key. Returns `None` if the response isn't a
-    /// signature of the Client's commitment under `pk`.
-    pub fn finalize_issue(self, pk: &PublicKey, response: &IssueResponse) -> Option<Token> {
-        (pk.uov().eval(response) == tag(&self.c, 0)).then_some(Token {
-            nf: self.nf,
-            t: self.t_init,
-            r: self.r,
-            x: 0,
-            s: *response,
-        })
+    /// Finalize issuance with the Issuer's public key.
+    ///
+    /// Returns `Err((self, Error::InvalidResponse))` if `response` has the wrong length or isn't a
+    /// valid signature of the Client's commitment under `pk`, returning `self` so the caller can
+    /// retry with a valid response.
+    pub fn finalize_issue(self, pk: &PublicKey, response: &[u8]) -> Result<Token, (Self, Error)> {
+        let Ok(s): Result<Preimage, _> = response.try_into() else {
+            return Err((self, Error::InvalidResponse));
+        };
+        if pk.uov().eval(&s) != tag(&self.c, 0) {
+            return Err((self, Error::InvalidResponse));
+        }
+        Ok(Token { nf: self.nf, t: self.t_init, r: self.r, x: 0, s })
     }
 }

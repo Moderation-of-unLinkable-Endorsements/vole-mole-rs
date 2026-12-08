@@ -87,23 +87,34 @@ pub(super) fn issue_request_with_seed(ctx_iss: &Context, seed: &Seed) -> (Pendin
     (PendingToken { nf_key, r, t }, req)
 }
 
-/// Respond to an issue request for the issuance context with the Anchor's secret key. Returns
-/// `None` if the request is invalid, i.e., its proof doesn't verify for `ctx_iss`.
-pub fn issue_response(sk: &SecretKey, request: &[u8], ctx_iss: &Context) -> Option<IssueResponse> {
+/// Respond to an issue request for the issuance context with the Anchor's secret key.
+///
+/// Returns [`Error::InvalidRequest`] if the request has the wrong length or its proof doesn't
+/// verify for `ctx_iss`, and [`Error::SigningFailed`] if signature derivation fails.
+pub fn issue_response(sk: &SecretKey, request: &[u8], ctx_iss: &Context) -> Result<IssueResponse, Error> {
     if request.len() != ISSUE_REQUEST_BYTES {
-        return None;
+        return Err(Error::InvalidRequest);
     }
     let t: Commitment = request[..M].try_into().unwrap();
     if !voleith::verify(&IssueRelation { t, ctx_iss: *ctx_iss }, &request[M..]) {
-        return None;
+        return Err(Error::InvalidRequest);
     }
-    sk.derive_preimage(&t).ok()
+    sk.derive_preimage(&t).map_err(|_| Error::SigningFailed)
 }
 
 impl PendingToken {
-    /// Finalize issuance with the issuing Anchor's public key. Returns `None` if the response isn't
-    /// a signature of the Client's commitment under `pk`.
-    pub fn finalize_issue(self, pk: &PublicKey, response: &IssueResponse) -> Option<Token> {
-        (pk.uov().eval(response) == self.t).then_some(Token { nf_key: self.nf_key, r: self.r, s: *response })
+    /// Finalize issuance with the issuing Anchor's public key.
+    ///
+    /// Returns `Err((self, Error::InvalidResponse))` if `response` has the wrong length or isn't a
+    /// valid signature of the Client's commitment under `pk`, returning `self` so the caller can
+    /// retry with a valid response.
+    pub fn finalize_issue(self, pk: &PublicKey, response: &[u8]) -> Result<Token, (Self, Error)> {
+        let Ok(s): Result<Preimage, _> = response.try_into() else {
+            return Err((self, Error::InvalidResponse));
+        };
+        if pk.uov().eval(&s) != self.t {
+            return Err((self, Error::InvalidResponse));
+        }
+        Ok(Token { nf_key: self.nf_key, r: self.r, s })
     }
 }

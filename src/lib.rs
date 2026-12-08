@@ -37,3 +37,15 @@ mod kat;
 mod keypair;
 pub(crate) mod uov;
 pub(crate) mod voleith;
+
+pub(crate) fn read_array<const K: usize>(bytes: &mut &[u8]) -> [u8; K] {
+    let (head, tail) = bytes.split_at(K);
+    *bytes = tail;
+    head.try_into().unwrap()
+}
+
+pub(crate) fn write_slice(dst: &mut &mut [u8], src: &[u8]) {
+    let (head, tail) = core::mem::take(dst).split_at_mut(src.len());
+    head.copy_from_slice(src);
+    *dst = tail;
+}
