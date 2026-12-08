@@ -105,3 +105,131 @@ fn act_kat() {
     }
     assert_eq!(cases, 3);
 }
+
+struct KatSpend {
+    seed: Seed,
+    d: Credits,
+    refund: Credits,
+}
+
+struct KatCase {
+    issue_seed: Seed,
+    ctx_iss: Context,
+    t_init: Credits,
+    issuer_sk: [u8; SECRET_KEY_BYTES],
+    spends: Vec<KatSpend>,
+}
+
+fn kat_cases() -> Vec<KatCase> {
+    let spend = |seed, d, refund| KatSpend { seed, d, refund };
+    vec![
+        // Spend nothing, then spend the only credit.
+        KatCase {
+            issue_seed: [0; SEED_BYTES],
+            ctx_iss: [0; CTX_BYTES],
+            t_init: 1,
+            issuer_sk: filled(0x60),
+            spends: vec![spend([0; SEED_BYTES], 0, 0), spend([0x01; SEED_BYTES], 1, 0)],
+        },
+        // Spend with a refund, then spend the whole balance, including the refund.
+        KatCase {
+            issue_seed: filled(0x50),
+            ctx_iss: filled(0x10),
+            t_init: 100,
+            issuer_sk: filled(0x61),
+            spends: vec![spend(filled(0x90), 30, 3), spend(filled(0xa0), 73, 5)],
+        },
+        // Maximum credit values: t + x overflows 64 bits in the second spend.
+        KatCase {
+            issue_seed: [0xff; SEED_BYTES],
+            ctx_iss: [0xff; CTX_BYTES],
+            t_init: Credits::MAX,
+            issuer_sk: filled(0x62),
+            spends: vec![
+                spend([0xff; SEED_BYTES], 1, Credits::MAX),
+                spend([0xfe; SEED_BYTES], Credits::MAX, Credits::MAX),
+            ],
+        },
+    ]
+}
+
+fn generate_kat() -> String {
+    use crate::circuit::keccak800::{NUM_COMMITTED_STATES, SEGMENT_START};
+    use crate::voleith::params::QS_DEGREE;
+    use std::fmt::Write as _;
+
+    let mut out = String::new();
+    writeln!(out, "# VOLE-ACT v{VERSION} issuance and spend KATs.").unwrap();
+    writeln!(out, "# QuickSilver degrees: issuance {QS_DEGREE}, spend {QS_DEGREE}.").unwrap();
+    let states: String = SEGMENT_START[1..=NUM_COMMITTED_STATES].iter().map(|s| format!(" s{s}")).collect();
+    writeln!(out, "# Committed states:{states}.").unwrap();
+    writeln!(out, "# Witness bytes: issuance {}, spend {}.", issue::ISSUE_WITNESS_BYTES, spend::SPEND_WITNESS_BYTES)
+        .unwrap();
+    writeln!(out, "# Proof bytes: issuance {ISSUE_PROOF_BYTES}, spend {SPEND_PROOF_BYTES}.").unwrap();
+    out.push_str(
+        "# Fields are hex bytes, except t_init, spend_count, d, refund, and t_next (decimal).\n\
+         # issuer_sk is a compact test-only UOV key. Each token is spent spend_count times; each\n\
+         # spend after the first spends the change token of the previous one.\n",
+    );
+
+    for (i, kat) in kat_cases().iter().enumerate() {
+        let sk = SecretKey::new(&kat.issuer_sk);
+        let pk = sk.public_key();
+        let (pending, request) = issue::issue_request_with_seed(kat.t_init, &kat.ctx_iss, &kat.issue_seed).unwrap();
+        let response = issue_response(&sk, &request, kat.t_init, &kat.ctx_iss)
+            .unwrap()
+            .unwrap_or_else(|| panic!("issuance proof of case {i} verifies"));
+        let (nf, r) = (pending.nf, pending.r);
+        let mut token = pending.finalize_issue(pk, &response).expect("issuance finalizes");
+        write!(
+            out,
+            "\nissue_seed {}\nctx_iss {}\nt_init {}\nissuer_sk {}\nnf {}\nr {}\ncommitment {}\nissue_witness {}\nissue_request {}\nissue_response {}\nspend_count {}\n",
+            hex(&kat.issue_seed),
+            hex(&kat.ctx_iss),
+            kat.t_init,
+            hex(&kat.issuer_sk),
+            hex(&nf),
+            hex(&r),
+            hex(&commit(&nf, &kat.ctx_iss, kat.t_init, &r)),
+            hex(&issue::encode_issue_witness(&nf, &kat.ctx_iss, kat.t_init, &r)),
+            hex(&request),
+            hex(&response),
+            kat.spends.len(),
+        )
+        .unwrap();
+
+        // Each spend must use a distinct seed, so that no nullifier repeats.
+        let mut nullifiers = std::collections::HashSet::from([nf]);
+        for s in &kat.spends {
+            let prev = token.clone();
+            let (pend, request) = token.spend_request_with_seed(pk, s.d, &kat.ctx_iss, &s.seed).unwrap();
+            assert!(nullifiers.insert(pend.nf), "repeated nullifier in case {i}");
+            let witness = spend_witness(&prev, &pend, s.d, &kat.ctx_iss);
+            let resp = spend_response(&sk, &request, &kat.ctx_iss, s.refund)
+                .unwrap_or_else(|| panic!("spend proof of case {i} verifies"));
+            assert!(resp.nf == prev.nf && resp.d == s.d);
+            let (nf_next, t_next, r_next) = (pend.nf, pend.t, pend.r);
+            token = pend.finalize_spend(pk, &resp.response).expect("spend finalizes");
+            assert!(token.credit() == t_next && token.refund() == s.refund);
+            write!(
+                out,
+                "\nspend_seed {}\nd {}\nrefund {}\nnf_next {}\nt_next {t_next}\nr_next {}\nspend_witness {}\nspend_request {}\nspend_response {}\n",
+                hex(&s.seed),
+                s.d,
+                s.refund,
+                hex(&nf_next),
+                hex(&r_next),
+                hex(&witness),
+                hex(&request),
+                hex(&resp.response),
+            )
+            .unwrap();
+        }
+    }
+    out
+}
+
+#[test]
+fn act_kat_is_generated() {
+    check_or_regenerate("act_kat.txt", &generate_kat());
+}

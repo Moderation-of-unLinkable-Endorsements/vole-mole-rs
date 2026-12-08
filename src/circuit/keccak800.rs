@@ -34,7 +34,7 @@ pub type State = [u8; STATE_BYTES];
 
 pub const NUM_COMMITTED_STATES: usize = 2;
 pub const COMMITTED_STATES_BYTES: usize = NUM_COMMITTED_STATES * STATE_BYTES;
-const SEGMENT_START: [usize; 3] = [0, 5, 9];
+pub const SEGMENT_START: [usize; 3] = [0, 5, 9];
 pub const OUTPUT_DEGREE: usize = 8;
 
 const W: usize = 32;
