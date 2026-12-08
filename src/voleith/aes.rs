@@ -19,7 +19,17 @@
 
 use crate::voleith::block::Block;
 
-pub const ROUNDS: usize = 10;
+#[cfg(any(
+    all(target_arch = "aarch64", target_feature = "neon", target_feature = "aes"),
+    all(
+        target_arch = "x86_64",
+        target_feature = "sse2",
+        target_feature = "ssse3",
+        target_feature = "pclmulqdq",
+        target_feature = "aes"
+    )
+))]
+const ROUNDS: usize = 10;
 
 /// The PRG input block for counter `ctr` and tweak `tweak`.
 #[inline(always)]
@@ -112,6 +122,16 @@ mod hw {
     }
 }
 
+#[cfg(any(
+    all(target_arch = "aarch64", target_feature = "neon", target_feature = "aes"),
+    all(
+        target_arch = "x86_64",
+        target_feature = "sse2",
+        target_feature = "ssse3",
+        target_feature = "pclmulqdq",
+        target_feature = "aes"
+    )
+))]
 const RCON: [u8; 10] = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36];
 
 /// An expanded AES-128 key.
@@ -128,7 +148,16 @@ pub struct RoundKeys {
         )
     )))]
     soft: ::aes::Aes128Enc,
-    #[allow(dead_code)]
+    #[cfg(any(
+        all(target_arch = "aarch64", target_feature = "neon", target_feature = "aes"),
+        all(
+            target_arch = "x86_64",
+            target_feature = "sse2",
+            target_feature = "ssse3",
+            target_feature = "pclmulqdq",
+            target_feature = "aes"
+        )
+    ))]
     keys: [Block; ROUNDS + 1],
 }
 
@@ -256,7 +285,7 @@ mod imp {
 
     impl RoundKeys {
         pub fn new(key: Block) -> RoundKeys {
-            RoundKeys { soft: Aes128Enc::new(&Array(key.to_bytes())), keys: [Block::ZERO; ROUNDS + 1] }
+            RoundKeys { soft: Aes128Enc::new(&Array(key.to_bytes())) }
         }
 
         #[inline(always)]

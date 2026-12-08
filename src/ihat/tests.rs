@@ -125,3 +125,128 @@ fn anchor_set_rejects_infinite_iterator() {
     let pk = sk.public_key();
     assert_eq!(AnchorSet::new(core::iter::repeat(pk)).err(), Some(Error::InvalidAnchorSet));
 }
+
+#[test]
+fn anchor_set_validation() {
+    // Empty anchor set is rejected.
+    assert_eq!(AnchorSet::new(core::iter::empty()).err(), Some(Error::InvalidAnchorSet));
+
+    let pks: Vec<PublicKey> = (0..=MAX_ANCHORS)
+        .map(|i| {
+            let mut bytes = [0u8; PUBLIC_KEY_BYTES];
+            bytes[0] = i as u8;
+            PublicKey::new(&bytes)
+        })
+        .collect();
+
+    // Duplicate keys are rejected.
+    assert_eq!(AnchorSet::new([&pks[0], &pks[0]]).err(), Some(Error::InvalidAnchorSet));
+    assert_eq!(AnchorSet::new([&pks[0], &pks[1], &pks[0]]).err(), Some(Error::InvalidAnchorSet));
+
+    // 1 and MAX_ANCHORS distinct keys are accepted.
+    let single = AnchorSet::new([&pks[0]]).unwrap();
+    assert_eq!(single.len(), 1);
+    assert!(!single.is_empty());
+
+    let full = AnchorSet::new(&pks[..MAX_ANCHORS]).unwrap();
+    assert_eq!(full.len(), MAX_ANCHORS);
+    assert!(!full.is_empty());
+
+    // More than MAX_ANCHORS keys is rejected.
+    assert_eq!(AnchorSet::new(&pks).err(), Some(Error::InvalidAnchorSet));
+}
+
+#[test]
+fn issue_negative_cases() {
+    let sk = SecretKey::new(&[10u8; SECRET_KEY_BYTES]);
+    let other_sk = SecretKey::new(&[11u8; SECRET_KEY_BYTES]);
+    let ctx_iss: Context = *b"ihat-ctx-iss-001";
+    let wrong_ctx_iss: Context = *b"ihat-ctx-iss-002";
+
+    let (pending, req) = issue::issue_request_with_seed(&ctx_iss, &[12u8; SEED_BYTES]);
+    assert_eq!(req.len(), ISSUE_REQUEST_BYTES);
+
+    // Malformed request lengths.
+    assert!(issue_response(&sk, &[], &ctx_iss).is_none());
+    assert!(issue_response(&sk, &req[..ISSUE_REQUEST_BYTES - 1], &ctx_iss).is_none());
+    let mut too_long = req.clone();
+    too_long.push(0);
+    assert!(issue_response(&sk, &too_long, &ctx_iss).is_none());
+
+    // Wrong issuance context.
+    assert!(issue_response(&sk, &req, &wrong_ctx_iss).is_none());
+
+    // Commitment and proof byte tampering.
+    for pos in [0, M - 1, M, M + ISSUE_PROOF_BYTES / 2, ISSUE_REQUEST_BYTES - 1] {
+        let mut tampered = req.clone();
+        tampered[pos] ^= 1;
+        assert!(issue_response(&sk, &tampered, &ctx_iss).is_none(), "tampered issue byte {pos}");
+    }
+
+    // Wrong anchor public key or tampered response during finalize_issue.
+    let resp = issue_response(&sk, &req, &ctx_iss).expect("valid issue request");
+    assert!(pending.clone().finalize_issue(other_sk.public_key(), &resp).is_none());
+    for pos in [0, ISSUE_RESPONSE_BYTES - 1] {
+        let mut bad_resp = resp;
+        bad_resp[pos] ^= 1;
+        assert!(pending.clone().finalize_issue(sk.public_key(), &bad_resp).is_none());
+    }
+    assert!(pending.finalize_issue(sk.public_key(), &resp).is_some());
+}
+
+#[test]
+fn redeem_negative_cases() {
+    let sk0 = SecretKey::new(&[20u8; SECRET_KEY_BYTES]);
+    let sk1 = SecretKey::new(&[21u8; SECRET_KEY_BYTES]);
+    let sk2 = SecretKey::new(&[22u8; SECRET_KEY_BYTES]);
+
+    let ctx_iss: Context = *b"ihat-ctx-iss-100";
+    let wrong_ctx_iss: Context = *b"ihat-ctx-iss-101";
+    let ctx_red: Context = *b"ihat-ctx-red-100";
+    let wrong_ctx_red: Context = *b"ihat-ctx-red-101";
+    let cd: ChallengeDigest = [0x42; CHALLENGE_DIGEST_BYTES];
+    let wrong_cd: ChallengeDigest = [0x43; CHALLENGE_DIGEST_BYTES];
+
+    let (pending, req) = issue::issue_request_with_seed(&ctx_iss, &[23u8; SEED_BYTES]);
+    let resp = issue_response(&sk1, &req, &ctx_iss).expect("valid issue");
+    let token = pending.finalize_issue(sk1.public_key(), &resp).expect("valid finalize");
+
+    let anchors = AnchorSet::new([sk0.public_key(), sk1.public_key()]).unwrap();
+    let other_anchors = AnchorSet::new([sk0.public_key(), sk2.public_key()]).unwrap();
+    let reordered_anchors = AnchorSet::new([sk1.public_key(), sk0.public_key()]).unwrap();
+
+    // Token not issued by any anchor in the set, or issued under a different context.
+    assert_eq!(
+        token.redeem_request_with_seed(&other_anchors, &ctx_iss, &ctx_red, &cd, &[24u8; SEED_BYTES]),
+        Err(Error::InvalidToken),
+    );
+    assert_eq!(
+        token.redeem_request_with_seed(&anchors, &wrong_ctx_iss, &ctx_red, &cd, &[24u8; SEED_BYTES]),
+        Err(Error::InvalidToken),
+    );
+
+    let rreq = token.redeem_request_with_seed(&anchors, &ctx_iss, &ctx_red, &cd, &[25u8; SEED_BYTES]).unwrap();
+    assert_eq!(rreq.len(), REDEEM_REQUEST_BYTES);
+    assert!(finalize_redeem(&anchors, &rreq, &ctx_iss, &ctx_red, &cd).is_some());
+
+    // Malformed redeem request lengths.
+    assert!(finalize_redeem(&anchors, &[], &ctx_iss, &ctx_red, &cd).is_none());
+    assert!(finalize_redeem(&anchors, &rreq[..REDEEM_REQUEST_BYTES - 1], &ctx_iss, &ctx_red, &cd).is_none());
+    let mut too_long = rreq.clone();
+    too_long.push(0);
+    assert!(finalize_redeem(&anchors, &too_long, &ctx_iss, &ctx_red, &cd).is_none());
+
+    // Wrong contexts, challenge digest, or anchor set.
+    assert!(finalize_redeem(&anchors, &rreq, &wrong_ctx_iss, &ctx_red, &cd).is_none());
+    assert!(finalize_redeem(&anchors, &rreq, &ctx_iss, &wrong_ctx_red, &cd).is_none());
+    assert!(finalize_redeem(&anchors, &rreq, &ctx_iss, &ctx_red, &wrong_cd).is_none());
+    assert!(finalize_redeem(&other_anchors, &rreq, &ctx_iss, &ctx_red, &cd).is_none());
+    assert!(finalize_redeem(&reordered_anchors, &rreq, &ctx_iss, &ctx_red, &cd).is_none());
+
+    // Nullifier and proof byte tampering.
+    for pos in [0, NF_BYTES - 1, NF_BYTES, NF_BYTES + REDEEM_PROOF_BYTES / 2, REDEEM_REQUEST_BYTES - 1] {
+        let mut tampered = rreq.clone();
+        tampered[pos] ^= 1;
+        assert!(finalize_redeem(&anchors, &tampered, &ctx_iss, &ctx_red, &cd).is_none(), "tampered redeem byte {pos}",);
+    }
+}
