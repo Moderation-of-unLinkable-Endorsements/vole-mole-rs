@@ -14,6 +14,8 @@
 
 //! Parsing and comparison helpers for the known-answer tests.
 
+use std::fmt::Write as _;
+
 pub use crate::voleith::params::Layout;
 
 pub type Record = Vec<(String, String)>;
@@ -82,4 +84,41 @@ pub fn check_request(what: &str, got: &[u8], want: &[u8], prefix: usize, layout:
         let loc = if i < prefix { format!("prefix+{i}") } else { field(&layout, i - prefix) };
         panic!("{what}: first difference at byte {i} ({loc})");
     }
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::with_capacity(2 * bytes.len()), |mut s, b| {
+        write!(s, "{b:02x}").unwrap();
+        s
+    })
+}
+
+/// The bytes `start, start + 1, ...` (mod 256).
+pub fn filled<const N: usize>(start: u8) -> [u8; N] {
+    core::array::from_fn(|i| start.wrapping_add(i as u8))
+}
+
+/// Check that `generated` matches `testdata/<name>`, or overwrite the file with it if the
+/// environment variable `VOLE_MOLE_REGENERATE_KATS` is set.
+pub fn check_or_regenerate(name: &str, generated: &str) {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata").join(name);
+    if std::env::var_os("VOLE_MOLE_REGENERATE_KATS").is_some() {
+        std::fs::write(&path, generated).unwrap();
+        return;
+    }
+    let want = std::fs::read_to_string(&path).unwrap();
+    if let Some((i, (got, want))) = generated.lines().zip(want.lines()).enumerate().find(|(_, (got, want))| got != want)
+    {
+        let key = |l: &str| l.split(' ').next().unwrap_or("").to_string();
+        panic!(
+            "{name}: line {} differs (generated {:?}, expected {:?}); run with VOLE_MOLE_REGENERATE_KATS=1 to regenerate",
+            i + 1,
+            key(got),
+            key(want)
+        );
+    }
+    assert!(
+        generated == want,
+        "{name}: generated file differs in length; run with VOLE_MOLE_REGENERATE_KATS=1 to regenerate"
+    );
 }

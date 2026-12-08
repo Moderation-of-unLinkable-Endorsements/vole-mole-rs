@@ -506,6 +506,81 @@ mod tests {
         }
     }
 
+    struct KatCase {
+        delayed_instance: bool,
+        partial_witness: bool,
+        chal1_binder: &'static [u8],
+        chal2_binder: &'static [u8],
+    }
+
+    const KAT_CASES: [KatCase; 5] = {
+        const fn case(delayed_instance: bool, partial_witness: bool, binders: bool) -> KatCase {
+            let (chal1_binder, chal2_binder): (&[u8], &[u8]) =
+                if binders { (b"chal1 binder", b"a longer chal2 binder") } else { (b"", b"") };
+            KatCase { delayed_instance, partial_witness, chal1_binder, chal2_binder }
+        }
+        [
+            case(false, false, false),
+            case(true, false, false),
+            case(false, true, false),
+            case(false, false, true),
+            case(true, true, true),
+        ]
+    };
+
+    fn kat_proof<P: ParamSet, const PREFIX: usize>(c: &KatCase, x: [u8; 16], w: &[u8; 32], rho: &ProveSeed) -> Vec<u8> {
+        let inst = KatToy::<P, PREFIX>(x, PhantomData);
+        let bound = |delayed: bool| if delayed { None } else { Some(&inst) };
+        let pending = vole_gen(bound(c.delayed_instance), &w[..PREFIX], rho, c.chal1_binder);
+        let proof = prove_commit(&inst, &w[PREFIX..], pending, c.chal2_binder);
+        let pending = vole_reconstruct(&proof, bound(c.delayed_instance), c.chal1_binder);
+        assert!(pending.is_some_and(|v| verify_commit(&inst, v, c.chal2_binder)), "generated proof verifies");
+        proof
+    }
+
+    fn generate_kat() -> String {
+        use crate::kat::{filled, hex};
+        let mut out = String::from(
+            "# VOLEitH KATs, generated from cloudflareresearch/vole-mole by tools/gen_voleith_kat.py.\n\
+             # The relation is the toy relation of src/voleith/mod.rs (DST \"voletoy\"), proven with VOLE generation\n\
+             # (with the instance unless delayed_instance is 1, the first witness_prefix_bytes of the witness, and\n\
+             # chal1_binder), then commit-and-prove (with the instance, the rest of the witness, and chal2_binder).\n\
+             # Fields are hex bytes, except params, delayed_instance and witness_prefix_bytes. Empty binders have no value.\n",
+        );
+        for (name, is_128f) in [("128f", true), ("128s", false)] {
+            for (i, c) in KAT_CASES.iter().enumerate() {
+                let w: [u8; 32] = filled(0x20 * i as u8 + 0x11);
+                let rho: ProveSeed = filled(0x10 * i as u8);
+                let x: [u8; 16] = core::array::from_fn(|k| gf256_mul(w[2 * k], w[2 * k + 1]));
+                let proof = match (is_128f, c.partial_witness) {
+                    (true, false) => kat_proof::<Em128f, 32>(c, x, &w, &rho),
+                    (true, true) => kat_proof::<Em128f, 16>(c, x, &w, &rho),
+                    (false, false) => kat_proof::<Em128s, 32>(c, x, &w, &rho),
+                    (false, true) => kat_proof::<Em128s, 16>(c, x, &w, &rho),
+                };
+                let field =
+                    |key: &str, v: &[u8]| if v.is_empty() { format!("{key}\n") } else { format!("{key} {}\n", hex(v)) };
+                out += &format!(
+                    "\nparams {name}\ndelayed_instance {}\nwitness_prefix_bytes {}\n",
+                    c.delayed_instance as u8,
+                    if c.partial_witness { 16 } else { 32 }
+                );
+                out += &field("rho", &rho);
+                out += &field("witness", &w);
+                out += &field("instance", &x);
+                out += &field("chal1_binder", c.chal1_binder);
+                out += &field("chal2_binder", c.chal2_binder);
+                out += &field("proof", &proof);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn voleith_kat_is_generated() {
+        crate::kat::check_or_regenerate("voleith_kat.txt", &generate_kat());
+    }
+
     /// The part of the proof written by VOLE generation.
     fn vole_gen_output<R: Relation>(pending: &PendingProof<R>) -> Vec<u8> {
         let p = R::LAYOUT;
