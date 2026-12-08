@@ -80,7 +80,7 @@ fn add_credits<Q: Qs>(
     sum
 }
 
-struct SpendRelation<'a> {
+pub(super) struct SpendRelation<'a> {
     pk: &'a uov::PublicKey,
     nf: Nullifier,
     d: Credits,
@@ -92,7 +92,7 @@ impl Relation for SpendRelation<'_> {
     type Params = VoleithParams;
     const WITNESS_BYTES: usize = SPEND_WITNESS_BYTES;
     const DST: Dst = SPEND_PROOF_DST;
-    // The witness starts with the 16-byte uniform commitment opening `r` (`SPEND_WIT_OFF_R = 0`, `R_BYTES = 16`).
+    // The witness starts with the 16-byte uniform commitment opening `r` that is never revealed and is thus safe to reuse for this purpose.
     const REUSE_CRT_WITNESS: bool = true;
 
     fn hash_instance(&self, h: &mut Shake128) {

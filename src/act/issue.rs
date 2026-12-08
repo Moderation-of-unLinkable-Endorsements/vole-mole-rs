@@ -23,7 +23,7 @@ pub(super) const ISSUE_WITNESS_BYTES: usize = ISSUE_WIT_OFF_STATES + COMMITTED_S
 const ISSUE_COM_TO_WIT: InputMap =
     input_map(&[(COM_OFF_R, ISSUE_WIT_OFF_R, R_BYTES), (COM_OFF_NF, ISSUE_WIT_OFF_NF, NF_BYTES)]);
 
-struct IssueRelation {
+pub(super) struct IssueRelation {
     c: Commitment,
     t_init: Credits,
     ctx_iss: Context,
@@ -33,7 +33,7 @@ impl Relation for IssueRelation {
     type Params = VoleithParams;
     const WITNESS_BYTES: usize = ISSUE_WITNESS_BYTES;
     const DST: Dst = ISSUE_PROOF_DST;
-    // The witness starts with the 16-byte uniform commitment opening `r` (`ISSUE_WIT_OFF_R = 0`, `R_BYTES = 16`).
+    // The witness starts with the 16-byte uniform commitment opening `r` that is never revealed and is thus safe to reuse for this purpose.
     const REUSE_CRT_WITNESS: bool = true;
 
     fn hash_instance(&self, h: &mut Shake128) {
