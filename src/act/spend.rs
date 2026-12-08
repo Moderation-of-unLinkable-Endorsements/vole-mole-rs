@@ -198,42 +198,50 @@ const _: () = assert!(SPEND_PROOF_BYTES == 17319);
 const REQ_OFF_D: usize = NF_BYTES;
 const REQ_OFF_C_NEXT: usize = REQ_OFF_D + CREDIT_BYTES;
 const REQ_OFF_PROOF: usize = REQ_OFF_C_NEXT + COMMITMENT_BYTES;
+
 impl Token {
     /// Consume the token and generate a request to spend `d` of its credits, where the token was
     /// issued by the Issuer with public key `pk` for the issuance context. Returns the pending spend
     /// and the request to send to the Issuer.
     ///
-    /// Returns [`Error::WrongIssuer`] if the token wasn't issued by `pk` for `ctx_iss`,
-    /// [`Error::InsufficientBalance`] if `d` exceeds the balance, and [`Error::ChangeOverflow`] if
-    /// the change `credit() + refund() - d` exceeds the largest credit value.
+    /// Note that `d == 0` is permitted by the spend circuit (a zero-credit spend refreshes the
+    /// token and folds any pending refund into its credit balance); Issuers that do not wish to
+    /// allow zero-credit spends must reject `d == 0`.
+    ///
+    /// On error, returns `(self, error)` without destroying the token:
+    /// - [`Error::WrongIssuer`] if the token wasn't issued by `pk` for `ctx_iss`,
+    /// - [`Error::InsufficientBalance`] if `d` exceeds `credit() + refund()`,
+    /// - [`Error::ChangeOverflow`] if `credit() + refund() - d` exceeds [`Credits::MAX`].
+    #[allow(clippy::result_large_err)]
     pub fn spend_request(
         self,
         pk: &PublicKey,
         d: Credits,
         ctx_iss: &Context,
         rng: &mut (impl CryptoRng + ?Sized),
-    ) -> Result<(PendingSpend, Vec<u8>), Error> {
+    ) -> Result<(PendingSpend, Vec<u8>), (Self, Error)> {
         let mut seed = [0u8; SEED_BYTES];
         rng.fill_bytes(&mut seed);
         self.spend_request_with_seed(pk, d, ctx_iss, &seed)
     }
 
+    #[allow(clippy::result_large_err)]
     pub(super) fn spend_request_with_seed(
         self,
         pk: &PublicKey,
         d: Credits,
         ctx_iss: &Context,
         seed: &Seed,
-    ) -> Result<(PendingSpend, Vec<u8>), Error> {
+    ) -> Result<(PendingSpend, Vec<u8>), (Self, Error)> {
         if !bool::from(pk.uov().eval(&self.s).ct_eq(&tag(&commit(&self.nf, ctx_iss, self.t, &self.r), self.x))) {
-            return Err(Error::WrongIssuer);
+            return Err((self, Error::WrongIssuer));
         }
         let (lo, carry) = self.t.overflowing_add(self.x);
         let (t_next, borrow) = lo.overflowing_sub(d);
         let carry = Choice::from(u8::from(carry));
         let borrow = Choice::from(u8::from(borrow));
         if bool::from(carry ^ borrow) {
-            return Err(if bool::from(carry) { Error::ChangeOverflow } else { Error::InsufficientBalance });
+            return Err((self, if bool::from(carry) { Error::ChangeOverflow } else { Error::InsufficientBalance }));
         }
 
         let (nf_next, r_next, rho) = expand_seed(&SPEND_SEED_DST, seed);
@@ -252,10 +260,38 @@ impl Token {
     }
 }
 
+/// Parse the unverified nullifier and spend amount `(nf, d)` from a spend request without running
+/// proof verification.
+///
+/// This lets an Issuer check that `d` matches the expected price (including rejecting `d == 0`,
+/// which otherwise satisfies the spend circuit) and do a read-only lookup in its spent-nullifier
+/// store before paying for VOLEitH verification and UOV signing in [`spend_response`].
+///
+/// **Warning:** This function does not verify the spend proof. Reading the spent-nullifier store
+/// before verification is OK, but wait to write/record the nullifier until [`spend_response`]
+/// succeeds. Writing before verification lets unauthenticated requests DoS the double-spend store
+/// or poison valid nullifiers.
+///
+/// Returns [`Error::InvalidRequest`] if `request.len() != SPEND_REQUEST_BYTES`.
+pub fn parse_unverified_spend_request(request: &[u8]) -> Result<(Nullifier, Credits), Error> {
+    if request.len() != SPEND_REQUEST_BYTES {
+        return Err(Error::InvalidRequest);
+    }
+    let nf: Nullifier = request[..NF_BYTES].try_into().unwrap();
+    let d = u64::from_le_bytes(request[REQ_OFF_D..REQ_OFF_C_NEXT].try_into().unwrap());
+    Ok((nf, d))
+}
+
 /// Respond to a spend request with the Issuer's secret key: verify the spend proof for the
 /// corresponding public key and the issuance context, and sign the updated state with the given
-/// refund. Returns the response, the nullifier of the spent token, and the number of credits spent,
-/// or `None` if the request is invalid.
+/// refund. Returns the response, the nullifier of the spent token, and the number of credits spent.
+///
+/// Returns [`Error::InvalidRequest`] if the request has the wrong length or its proof doesn't
+/// verify, and [`Error::SigningFailed`] if signature derivation fails.
+///
+/// Note that `d == 0` satisfies the spend circuit; callers must enforce `d > 0` or
+/// `d == expected_price` as required by the application. Call [`parse_unverified_spend_request`]
+/// beforehand to check `d` and reject already-spent nullifiers before verifying the proof.
 ///
 /// It's the caller's responsibility to check that the number of credits spent is what it expects,
 /// to record the nullifier of every token spent under this key and issuance context, and to reject
@@ -266,33 +302,35 @@ pub fn spend_response(
     request: &[u8],
     ctx_iss: &Context,
     refund: Credits,
-) -> Option<SpendResponseResult> {
-    if request.len() != SPEND_REQUEST_BYTES {
-        return None;
-    }
-    let nf: Nullifier = request[..NF_BYTES].try_into().unwrap();
-    let d = u64::from_le_bytes(request[REQ_OFF_D..REQ_OFF_C_NEXT].try_into().unwrap());
+) -> Result<SpendResponseResult, Error> {
+    let (nf, d) = parse_unverified_spend_request(request)?;
     let c_next: Commitment = request[REQ_OFF_C_NEXT..REQ_OFF_PROOF].try_into().unwrap();
     let rel = SpendRelation { pk: sk.public_key().uov(), nf, d, c_next, ctx_iss: *ctx_iss };
     if !voleith::verify(&rel, &request[REQ_OFF_PROOF..]) {
-        return None;
+        return Err(Error::InvalidRequest);
     }
-    let s = sk.derive_preimage(&tag(&c_next, refund)).ok()?;
-    let mut response = Vec::with_capacity(SPEND_RESPONSE_BYTES);
-    response.extend_from_slice(&refund.to_le_bytes());
-    response.extend_from_slice(&s);
-    Some(SpendResponseResult { response, nf, d })
+    let s = sk.derive_preimage(&tag(&c_next, refund)).map_err(|_| Error::SigningFailed)?;
+    let mut response = [0u8; SPEND_RESPONSE_BYTES];
+    response[..CREDIT_BYTES].copy_from_slice(&refund.to_le_bytes());
+    response[CREDIT_BYTES..].copy_from_slice(&s);
+    Ok(SpendResponseResult { response, nf, d })
 }
 
 impl PendingSpend {
-    /// Finalize the spend with the Issuer's public key. Returns the change token, or `None` if the
-    /// response isn't a signature of the updated state and the refund under `pk`.
-    pub fn finalize_spend(self, pk: &PublicKey, response: &[u8]) -> Option<Token> {
+    /// Finalize the spend with the Issuer's public key.
+    ///
+    /// Returns `Err((self, Error::InvalidResponse))` if `response` has the wrong length or isn't a
+    /// valid signature of the updated state and the refund under `pk`, returning `self` so the
+    /// caller can retry with a valid response.
+    pub fn finalize_spend(self, pk: &PublicKey, response: &[u8]) -> Result<Token, (Self, Error)> {
         if response.len() != SPEND_RESPONSE_BYTES {
-            return None;
+            return Err((self, Error::InvalidResponse));
         }
         let x = u64::from_le_bytes(response[..CREDIT_BYTES].try_into().unwrap());
         let s: Preimage = response[CREDIT_BYTES..].try_into().unwrap();
-        (pk.uov().eval(&s) == tag(&self.c, x)).then_some(Token { nf: self.nf, t: self.t, r: self.r, x, s })
+        if pk.uov().eval(&s) != tag(&self.c, x) {
+            return Err((self, Error::InvalidResponse));
+        }
+        Ok(Token { nf: self.nf, t: self.t, r: self.r, x, s })
     }
 }

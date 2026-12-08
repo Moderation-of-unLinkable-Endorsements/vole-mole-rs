@@ -66,8 +66,9 @@ fn generate_kat() -> Value {
             let nf = derive(&nf_key, &ctx_red);
             let redeem_request =
                 token.redeem_request_with_seed(&anchors, &ctx_iss, &ctx_red, &challenge_digest, &redeem_seed).unwrap();
+            assert_eq!(parse_unverified_redeem_request(&redeem_request).unwrap(), nf);
             let redeemed_nf = finalize_redeem(&anchors, &redeem_request, &ctx_iss, &ctx_red, &challenge_digest);
-            assert_eq!(redeemed_nf, Some(nf), "redemption {j} of case {i} verifies");
+            assert_eq!(redeemed_nf, Ok(nf), "redemption {j} of case {i} verifies");
             redemptions.push(json!({
                 "redeem_seed": hex(&redeem_seed),
                 "ctx_red": hex(&ctx_red),
@@ -167,31 +168,36 @@ fn issue_negative_cases() {
     assert_eq!(req.len(), ISSUE_REQUEST_BYTES);
 
     // Malformed request lengths.
-    assert!(issue_response(&sk, &[], &ctx_iss).is_none());
-    assert!(issue_response(&sk, &req[..ISSUE_REQUEST_BYTES - 1], &ctx_iss).is_none());
+    assert_eq!(issue_response(&sk, &[], &ctx_iss), Err(Error::InvalidRequest));
+    assert_eq!(issue_response(&sk, &req[..ISSUE_REQUEST_BYTES - 1], &ctx_iss), Err(Error::InvalidRequest));
     let mut too_long = req.clone();
     too_long.push(0);
-    assert!(issue_response(&sk, &too_long, &ctx_iss).is_none());
+    assert_eq!(issue_response(&sk, &too_long, &ctx_iss), Err(Error::InvalidRequest));
 
     // Wrong issuance context.
-    assert!(issue_response(&sk, &req, &wrong_ctx_iss).is_none());
+    assert_eq!(issue_response(&sk, &req, &wrong_ctx_iss), Err(Error::InvalidRequest));
 
     // Commitment and proof byte tampering.
     for pos in [0, M - 1, M, M + ISSUE_PROOF_BYTES / 2, ISSUE_REQUEST_BYTES - 1] {
         let mut tampered = req.clone();
         tampered[pos] ^= 1;
-        assert!(issue_response(&sk, &tampered, &ctx_iss).is_none(), "tampered issue byte {pos}");
+        assert_eq!(issue_response(&sk, &tampered, &ctx_iss), Err(Error::InvalidRequest), "tampered issue byte {pos}");
     }
 
-    // Wrong anchor public key or tampered response during finalize_issue.
+    // Wrong anchor public key, bad length, or tampered response during finalize_issue (preserving pending).
     let resp = issue_response(&sk, &req, &ctx_iss).expect("valid issue request");
-    assert!(pending.clone().finalize_issue(other_sk.public_key(), &resp).is_none());
+    let (pending, err) = pending.finalize_issue(other_sk.public_key(), &resp).unwrap_err();
+    assert_eq!(err, Error::InvalidResponse);
+    let (mut pending, err) = pending.finalize_issue(sk.public_key(), &resp[..ISSUE_RESPONSE_BYTES - 1]).unwrap_err();
+    assert_eq!(err, Error::InvalidResponse);
     for pos in [0, ISSUE_RESPONSE_BYTES - 1] {
         let mut bad_resp = resp;
         bad_resp[pos] ^= 1;
-        assert!(pending.clone().finalize_issue(sk.public_key(), &bad_resp).is_none());
+        let (p, err) = pending.finalize_issue(sk.public_key(), &bad_resp).unwrap_err();
+        assert_eq!(err, Error::InvalidResponse);
+        pending = p;
     }
-    assert!(pending.finalize_issue(sk.public_key(), &resp).is_some());
+    assert!(pending.finalize_issue(sk.public_key(), &resp).is_ok());
 }
 
 #[test]
@@ -227,26 +233,92 @@ fn redeem_negative_cases() {
 
     let rreq = token.redeem_request_with_seed(&anchors, &ctx_iss, &ctx_red, &cd, &[25u8; SEED_BYTES]).unwrap();
     assert_eq!(rreq.len(), REDEEM_REQUEST_BYTES);
-    assert!(finalize_redeem(&anchors, &rreq, &ctx_iss, &ctx_red, &cd).is_some());
+    let expected_nf = derive(&token.nf_key, &ctx_red);
+    assert_eq!(parse_unverified_redeem_request(&rreq), Ok(expected_nf));
+    assert_eq!(parse_unverified_redeem_request(&rreq[..REDEEM_REQUEST_BYTES - 1]), Err(Error::InvalidRequest));
+    assert_eq!(parse_unverified_redeem_request(&vec![0u8; REDEEM_REQUEST_BYTES + 1]), Err(Error::InvalidRequest));
+    assert_eq!(finalize_redeem(&anchors, &rreq, &ctx_iss, &ctx_red, &cd), Ok(expected_nf));
 
     // Malformed redeem request lengths.
-    assert!(finalize_redeem(&anchors, &[], &ctx_iss, &ctx_red, &cd).is_none());
-    assert!(finalize_redeem(&anchors, &rreq[..REDEEM_REQUEST_BYTES - 1], &ctx_iss, &ctx_red, &cd).is_none());
+    assert_eq!(finalize_redeem(&anchors, &[], &ctx_iss, &ctx_red, &cd), Err(Error::InvalidRequest));
+    assert_eq!(
+        finalize_redeem(&anchors, &rreq[..REDEEM_REQUEST_BYTES - 1], &ctx_iss, &ctx_red, &cd),
+        Err(Error::InvalidRequest),
+    );
     let mut too_long = rreq.clone();
     too_long.push(0);
-    assert!(finalize_redeem(&anchors, &too_long, &ctx_iss, &ctx_red, &cd).is_none());
+    assert_eq!(finalize_redeem(&anchors, &too_long, &ctx_iss, &ctx_red, &cd), Err(Error::InvalidRequest));
 
-    // Wrong contexts, challenge digest, or anchor set.
-    assert!(finalize_redeem(&anchors, &rreq, &wrong_ctx_iss, &ctx_red, &cd).is_none());
-    assert!(finalize_redeem(&anchors, &rreq, &ctx_iss, &wrong_ctx_red, &cd).is_none());
-    assert!(finalize_redeem(&anchors, &rreq, &ctx_iss, &ctx_red, &wrong_cd).is_none());
-    assert!(finalize_redeem(&other_anchors, &rreq, &ctx_iss, &ctx_red, &cd).is_none());
-    assert!(finalize_redeem(&reordered_anchors, &rreq, &ctx_iss, &ctx_red, &cd).is_none());
+    // Wrong contexts, challenge digest, or anchor set (including reordered keys).
+    assert_eq!(finalize_redeem(&anchors, &rreq, &wrong_ctx_iss, &ctx_red, &cd), Err(Error::InvalidRequest));
+    assert_eq!(finalize_redeem(&anchors, &rreq, &ctx_iss, &wrong_ctx_red, &cd), Err(Error::InvalidRequest));
+    assert_eq!(finalize_redeem(&anchors, &rreq, &ctx_iss, &ctx_red, &wrong_cd), Err(Error::InvalidRequest));
+    assert_eq!(finalize_redeem(&other_anchors, &rreq, &ctx_iss, &ctx_red, &cd), Err(Error::InvalidRequest));
+    assert_eq!(finalize_redeem(&reordered_anchors, &rreq, &ctx_iss, &ctx_red, &cd), Err(Error::InvalidRequest));
 
     // Nullifier and proof byte tampering.
     for pos in [0, NF_BYTES - 1, NF_BYTES, NF_BYTES + REDEEM_PROOF_BYTES / 2, REDEEM_REQUEST_BYTES - 1] {
         let mut tampered = rreq.clone();
         tampered[pos] ^= 1;
-        assert!(finalize_redeem(&anchors, &tampered, &ctx_iss, &ctx_red, &cd).is_none(), "tampered redeem byte {pos}",);
+        if pos >= NF_BYTES {
+            assert_eq!(parse_unverified_redeem_request(&tampered), Ok(expected_nf));
+        }
+        assert_eq!(
+            finalize_redeem(&anchors, &tampered, &ctx_iss, &ctx_red, &cd),
+            Err(Error::InvalidRequest),
+            "tampered redeem byte {pos}",
+        );
     }
+}
+
+#[test]
+fn serialization_roundtrip_and_validation() {
+    let ctx_iss: Context = [0x11; CTX_BYTES];
+    let wrong_ctx: Context = [0x99; CTX_BYTES];
+    let ctx_red: Context = [0x22; CTX_BYTES];
+    let cd: ChallengeDigest = [0x33; CHALLENGE_DIGEST_BYTES];
+    let sk = SecretKey::new(&[0x44; SECRET_KEY_BYTES]);
+    let pk = sk.public_key();
+    let anchors = AnchorSet::new([pk]).unwrap();
+
+    // PendingToken roundtrip, redacted Debug, length checks, and tamper detection.
+    assert_eq!(PENDING_TOKEN_BYTES, 32);
+    let (pending, req) = issue::issue_request_with_seed(&ctx_iss, &[0x55; SEED_BYTES]);
+    assert_eq!(format!("{pending:?}"), "PendingToken { .. }");
+    let pending_bytes = pending.to_bytes();
+    assert_eq!(
+        PendingToken::from_bytes(&pending_bytes[..PENDING_TOKEN_BYTES - 1], &ctx_iss).unwrap_err(),
+        Error::InvalidEncoding
+    );
+    assert_eq!(
+        PendingToken::from_bytes(&[0u8; PENDING_TOKEN_BYTES + 1], &ctx_iss).unwrap_err(),
+        Error::InvalidEncoding
+    );
+    let pending2 = PendingToken::from_bytes(&pending_bytes, &ctx_iss).unwrap();
+    assert_eq!(pending2.to_bytes(), pending_bytes);
+
+    let resp = issue_response(&sk, &req, &ctx_iss).unwrap();
+    // Deserializing with the wrong ctx_iss or flipping any field recomputes a different commitment.
+    let bad_ctx_pending = PendingToken::from_bytes(&pending_bytes, &wrong_ctx).unwrap();
+    assert_eq!(bad_ctx_pending.finalize_issue(pk, &resp).unwrap_err().1, Error::InvalidResponse);
+    for off in [0, NF_KEY_BYTES] {
+        let mut tampered = pending_bytes;
+        tampered[off] ^= 1;
+        let bad_pending = PendingToken::from_bytes(&tampered, &ctx_iss).unwrap();
+        let (_, err) = bad_pending.finalize_issue(pk, &resp).unwrap_err();
+        assert_eq!(err, Error::InvalidResponse);
+    }
+    let token = pending2.finalize_issue(pk, &resp).unwrap();
+    assert_eq!(format!("{token:?}"), "Token { .. }");
+
+    // Token roundtrip and length checks.
+    let token_bytes = token.to_bytes();
+    assert_eq!(Token::from_bytes(&token_bytes[..TOKEN_BYTES - 1]).unwrap_err(), Error::InvalidEncoding);
+    assert_eq!(Token::from_bytes(&[0u8; TOKEN_BYTES + 1]).unwrap_err(), Error::InvalidEncoding);
+    let token2 = Token::from_bytes(&token_bytes).unwrap();
+    assert_eq!(token2.to_bytes(), token_bytes);
+
+    let rreq = token2.redeem_request_with_seed(&anchors, &ctx_iss, &ctx_red, &cd, &[0x66; SEED_BYTES]).unwrap();
+    let nf = finalize_redeem(&anchors, &rreq, &ctx_iss, &ctx_red, &cd).unwrap();
+    assert_eq!(nf, derive(&token.nf_key, &ctx_red));
 }

@@ -81,8 +81,9 @@ const _: () = assert!(REDEEM_PROOF_BYTES == 12423);
 impl Token {
     /// Generate a redemption request for the issuing Anchor in the Anchor Set, and the issuance and
     /// redemption contexts. `challenge_digest` binds the challenge that triggered redemption to the
-    /// proof; the Moderator must verify with the same digest. The token isn't consumed, so it can
-    /// be redeemed again in other redemption contexts.
+    /// proof; the Moderator must verify with the same digest and an [`AnchorSet`] containing the
+    /// same keys in the exact same order. The token isn't consumed, so it can be redeemed again in
+    /// other redemption contexts.
     ///
     /// Returns [`Error::InvalidToken`] if no Anchor in `anchors` issued the token for `ctx_iss`.
     pub fn redeem_request(
@@ -124,9 +125,35 @@ impl Token {
     }
 }
 
+/// Parse the unverified nullifier from a redemption request without running proof verification.
+///
+/// This lets a Moderator do a read-only lookup in its spent-nullifier store and reject replayed
+/// requests before paying for VOLEitH verification in [`finalize_redeem`].
+///
+/// **Warning:** This function does not verify the redemption proof. Reading the spent-nullifier
+/// store before verification is OK, but wait to write/record the nullifier until
+/// [`finalize_redeem`] succeeds. Writing before verification lets unauthenticated requests DoS the
+/// double-spend store or poison valid nullifiers.
+///
+/// Returns [`Error::InvalidRequest`] if `request.len() != REDEEM_REQUEST_BYTES`.
+pub fn parse_unverified_redeem_request(request: &[u8]) -> Result<Nullifier, Error> {
+    if request.len() != REDEEM_REQUEST_BYTES {
+        return Err(Error::InvalidRequest);
+    }
+    Ok(request[..NF_BYTES].try_into().unwrap())
+}
+
 /// Verify a redemption request for the Anchor Set, the issuance and redemption contexts, and the
-/// digest of the challenge that triggered redemption. Returns the nullifier of the redeemed token,
-/// or `None` if the request is invalid (including if the challenge digest doesn't match).
+/// digest of the challenge that triggered redemption. Returns the nullifier of the redeemed token.
+///
+/// `anchors` must contain the same keys in the exact same order as the [`AnchorSet`] used by the
+/// Client in [`Token::redeem_request`].
+///
+/// Returns [`Error::InvalidRequest`] if the request has the wrong length or its proof doesn't
+/// verify (including if `anchors` has a different order or `challenge_digest` doesn't match).
+///
+/// Call [`parse_unverified_redeem_request`] beforehand to reject already-redeemed nullifiers
+/// before verifying the proof.
 ///
 /// It's the caller's responsibility to record the nullifier of every token it accepts for `ctx_iss`
 /// and `ctx_red`, and to reject a request whose nullifier it has already recorded. The record must
@@ -140,11 +167,8 @@ pub fn finalize_redeem(
     ctx_iss: &Context,
     ctx_red: &Context,
     challenge_digest: &ChallengeDigest,
-) -> Option<Nullifier> {
-    if request.len() != REDEEM_REQUEST_BYTES {
-        return None;
-    }
-    let nf: Nullifier = request[..NF_BYTES].try_into().unwrap();
+) -> Result<Nullifier, Error> {
+    let nf = parse_unverified_redeem_request(request)?;
     let rel = RedeemRelation(RedeemInstance {
         anchors: &anchors.keys,
         nf,
@@ -152,5 +176,8 @@ pub fn finalize_redeem(
         ctx_red: *ctx_red,
         challenge_digest: *challenge_digest,
     });
-    voleith::verify(&rel, &request[NF_BYTES..]).then_some(nf)
+    if !voleith::verify(&rel, &request[NF_BYTES..]) {
+        return Err(Error::InvalidRequest);
+    }
+    Ok(nf)
 }

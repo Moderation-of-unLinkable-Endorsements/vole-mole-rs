@@ -67,21 +67,24 @@
 //! let challenge_digest = [1; ihat::CHALLENGE_DIGEST_BYTES];
 //! // Client: Request redemption.
 //! let request = token.redeem_request(&anchors, &ctx_iss, &ctx_red, &challenge_digest, &mut rng).unwrap();
-//! // Moderator: Accept a valid token with a nullifier that hasn't been redeemed before.
+//! // Moderator: Check the unverified nullifier before verifying the proof, then accept a valid
+//! // token and record its nullifier.
+//! let nf = ihat::parse_unverified_redeem_request(&request).expect("valid request length");
+//! assert!(!redeemed.contains(&nf));
 //! let nf = ihat::finalize_redeem(&anchors, &request, &ctx_iss, &ctx_red, &challenge_digest)
 //!     .expect("valid request");
 //! assert!(redeemed.insert(nf));
 //!
-//! // A replayed request has the same nullifier, so the Moderator rejects it.
-//! let nf = ihat::finalize_redeem(&anchors, &request, &ctx_iss, &ctx_red, &challenge_digest).unwrap();
-//! assert!(!redeemed.insert(nf));
+//! // A replayed request has the same nullifier, so the Moderator rejects it before verifying.
+//! let nf = ihat::parse_unverified_redeem_request(&request).unwrap();
+//! assert!(redeemed.contains(&nf));
 //! ```
 
 mod issue;
 mod redeem;
 
 pub use issue::{ISSUE_PROOF_BYTES, ISSUE_REQUEST_BYTES, issue_request, issue_response};
-pub use redeem::{REDEEM_PROOF_BYTES, REDEEM_REQUEST_BYTES, finalize_redeem};
+pub use redeem::{REDEEM_PROOF_BYTES, REDEEM_REQUEST_BYTES, finalize_redeem, parse_unverified_redeem_request};
 
 use crate::circuit::keccak800::{
     self, COMMITTED_STATES_BYTES, InputMap, OUTPUT_DEGREE, State, input_map, qs_byte, qs_input, qs_keccak,
@@ -94,6 +97,7 @@ use crate::voleith::hash::Shake128;
 use crate::voleith::params::QS_CHALLENGE_BYTES;
 use crate::voleith::qs::Qs;
 use crate::voleith::{self, Dst, PROVE_SEED_BYTES, ProveSeed, Relation, make_dst};
+use crate::{read_array, write_slice};
 use rand_core::CryptoRng;
 use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
 
@@ -119,6 +123,10 @@ pub type Seed = [u8; SEED_BYTES];
 /// Length of an issue response.
 pub const ISSUE_RESPONSE_BYTES: usize = N;
 pub type IssueResponse = [u8; ISSUE_RESPONSE_BYTES];
+/// Length of a serialized [`Token`].
+pub const TOKEN_BYTES: usize = NF_KEY_BYTES + R_BYTES + N;
+/// Length of a serialized [`PendingToken`].
+pub const PENDING_TOKEN_BYTES: usize = NF_KEY_BYTES + R_BYTES;
 type Commitment = uov::Target;
 type Opening = [u8; R_BYTES];
 type NfKey = [u8; NF_KEY_BYTES];
@@ -132,9 +140,14 @@ const REDEEM_PROOF_DST: Dst = make_dst(b"mous", VERSION, b'r', b'0');
 const REDEEM_SEED_DST: Dst = make_dst(b"mous", VERSION, b's', b'1');
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Error {
     InvalidAnchorSet,
     InvalidToken,
+    InvalidRequest,
+    InvalidResponse,
+    SigningFailed,
+    InvalidEncoding,
 }
 
 impl core::fmt::Display for Error {
@@ -142,6 +155,10 @@ impl core::fmt::Display for Error {
         f.write_str(match self {
             Error::InvalidAnchorSet => "VOLE-IHAT: invalid Anchor Set",
             Error::InvalidToken => "VOLE-IHAT: invalid token",
+            Error::InvalidRequest => "VOLE-IHAT: invalid request",
+            Error::InvalidResponse => "VOLE-IHAT: invalid response",
+            Error::SigningFailed => "VOLE-IHAT: failed to derive signature",
+            Error::InvalidEncoding => "VOLE-IHAT: invalid serialized encoding",
         })
     }
 }
@@ -283,14 +300,22 @@ fn expand_redeem_seed(dst: &[u8], seed: &Seed) -> ProveSeed {
     rho
 }
 
-/// A set of distinct Anchor (issuer) public keys, with at least one and at most
+/// An ordered set of distinct Anchor (issuer) public keys, with at least one and at most
 /// [`MAX_ANCHORS`] keys.
+///
+/// Order is significant: the keys are hashed in order into the redemption proof transcript, so the
+/// Client and Moderator must construct their [`AnchorSet`] with keys in the exact same order.
 #[derive(Clone)]
 pub struct AnchorSet<'a> {
     keys: Vec<&'a uov::PublicKey>,
 }
 
 impl<'a> AnchorSet<'a> {
+    /// Construct an Anchor Set from an ordered sequence of distinct public keys.
+    ///
+    /// Order is preserved and bound into redemption proofs; the Client and Moderator must pass the
+    /// keys in the exact same order.
+    ///
     /// Returns [`Error::InvalidAnchorSet`] if `keys` is empty, has more than [`MAX_ANCHORS`] keys,
     /// or has a repeated key.
     pub fn new(keys: impl IntoIterator<Item = &'a PublicKey>) -> Result<Self, Error> {
@@ -332,11 +357,52 @@ impl<'a> AnchorSet<'a> {
 }
 
 /// Client state while awaiting the Anchor's issue response.
-#[derive(Clone)]
+///
+/// This type intentionally does not implement `Clone` to discourage finalizing the same pending
+/// token more than once.
 pub struct PendingToken {
     nf_key: NfKey,
     r: Opening,
     t: Commitment,
+}
+
+impl core::fmt::Debug for PendingToken {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("PendingToken").finish_non_exhaustive()
+    }
+}
+
+impl PendingToken {
+    /// Serialize the pending token into a fixed-size byte array for persistent client storage.
+    ///
+    /// The issuance context is not included in the serialized bytes and must be supplied by the
+    /// application to [`PendingToken::from_bytes`].
+    ///
+    /// The output contains secret token material and must be stored securely.
+    pub fn to_bytes(&self) -> [u8; PENDING_TOKEN_BYTES] {
+        let mut out = [0u8; PENDING_TOKEN_BYTES];
+        let mut dst = out.as_mut_slice();
+        write_slice(&mut dst, &self.nf_key);
+        write_slice(&mut dst, &self.r);
+        debug_assert!(dst.is_empty());
+        out
+    }
+
+    /// Deserialize a pending token previously produced by [`PendingToken::to_bytes`] for the
+    /// application-supplied issuance context `ctx_iss`, recomputing the commitment from the
+    /// opening so inconsistent state is unrepresentable.
+    ///
+    /// Returns [`Error::InvalidEncoding`] if `bytes.len() != PENDING_TOKEN_BYTES`.
+    pub fn from_bytes(mut bytes: &[u8], ctx_iss: &Context) -> Result<Self, Error> {
+        if bytes.len() != PENDING_TOKEN_BYTES {
+            return Err(Error::InvalidEncoding);
+        }
+        let nf_key = read_array(&mut bytes);
+        let r = read_array(&mut bytes);
+        debug_assert!(bytes.is_empty());
+        let t = commit(&nf_key, ctx_iss, &r);
+        Ok(Self { nf_key, r, t })
+    }
 }
 
 /// A VOLE-IHAT token.
@@ -345,6 +411,44 @@ pub struct Token {
     nf_key: NfKey,
     r: Opening,
     s: Preimage,
+}
+
+impl core::fmt::Debug for Token {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Token").finish_non_exhaustive()
+    }
+}
+
+impl Token {
+    /// Serialize the token into a fixed-size byte array for persistent client storage.
+    ///
+    /// The output contains secret token material and must be stored securely.
+    pub fn to_bytes(&self) -> [u8; TOKEN_BYTES] {
+        let mut out = [0u8; TOKEN_BYTES];
+        let mut dst = out.as_mut_slice();
+        write_slice(&mut dst, &self.nf_key);
+        write_slice(&mut dst, &self.r);
+        write_slice(&mut dst, &self.s);
+        debug_assert!(dst.is_empty());
+        out
+    }
+
+    /// Deserialize a token previously produced by [`Token::to_bytes`].
+    ///
+    /// This does not verify the token's UOV signature against an Anchor public key; only
+    /// deserialize bytes from trusted, authenticated local storage.
+    ///
+    /// Returns [`Error::InvalidEncoding`] if `bytes.len() != TOKEN_BYTES`.
+    pub fn from_bytes(mut bytes: &[u8]) -> Result<Self, Error> {
+        if bytes.len() != TOKEN_BYTES {
+            return Err(Error::InvalidEncoding);
+        }
+        let nf_key = read_array(&mut bytes);
+        let r = read_array(&mut bytes);
+        let s = read_array(&mut bytes);
+        debug_assert!(bytes.is_empty());
+        Ok(Self { nf_key, r, s })
+    }
 }
 
 #[cfg(test)]

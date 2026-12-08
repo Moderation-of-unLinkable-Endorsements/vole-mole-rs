@@ -60,11 +60,15 @@ macro_rules! define_keypair {
         #[doc = concat!("An ", $holder, "'s public key.")]
         ///
         /// The encoded public key is [`PUBLIC_KEY_BYTES`] (46,591) bytes. Before it can be used, it
-        /// must be expanded with [`PublicKey::new`], which is relatively expensive.
+        /// must be expanded with [`PublicKey::new`], which is relatively expensive, so cache the
+        /// expanded key across requests rather than expanding it per request.
         pub struct PublicKey($crate::uov::PublicKey);
 
         impl PublicKey {
             /// Expand the encoded public key.
+            ///
+            /// Key expansion is relatively expensive; callers should cache the expanded
+            /// [`PublicKey`] and reuse it across requests rather than expanding per request.
             pub fn new(bytes: &[u8; PUBLIC_KEY_BYTES]) -> Self {
                 Self($crate::uov::PublicKey::new(bytes))
             }
