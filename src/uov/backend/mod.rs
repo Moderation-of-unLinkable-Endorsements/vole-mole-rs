@@ -34,7 +34,7 @@ pub(super) const fn gf_mul(a: u8, b: u8) -> u8 {
 
 /// Reduction tables for 16-bit carry-less products: the high byte h (< 0x80) contributes
 /// `R_LO[h & 15] ^ R_HI[h >> 4]`.
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+#[cfg_attr(not(all(target_arch = "aarch64", target_feature = "neon", target_endian = "little")), allow(dead_code))]
 pub(super) const R_LO: [u8; 16] = {
     let mut t = [0u8; 16];
     let mut n = 0;
@@ -44,7 +44,7 @@ pub(super) const R_LO: [u8; 16] = {
     }
     t
 };
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+#[cfg_attr(not(all(target_arch = "aarch64", target_feature = "neon", target_endian = "little")), allow(dead_code))]
 pub(super) const R_HI: [u8; 16] = {
     let mut t = [0u8; 16];
     let mut n = 0;
@@ -102,17 +102,17 @@ pub(super) trait Backend {
 }
 
 /// Portable backend: bitwise multiplication on pairs of u64 lanes.
-#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+#[cfg_attr(all(target_arch = "aarch64", target_feature = "neon", target_endian = "little"), allow(dead_code))]
 pub(super) mod soft;
 
 /// NEON backend: carry-less multiplication (PMULL.8) with lazy reduction.
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", target_feature = "neon", target_endian = "little"))]
 #[allow(unused_unsafe)]
 mod neon;
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", target_feature = "neon", target_endian = "little"))]
 pub(super) type Native = neon::Neon;
-#[cfg(not(target_arch = "aarch64"))]
+#[cfg(not(all(target_arch = "aarch64", target_feature = "neon", target_endian = "little")))]
 pub(super) type Native = soft::Soft;
 
 /// Constant-time inversion in GF(256) (0 maps to 0): a^254.

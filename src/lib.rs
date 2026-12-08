@@ -25,6 +25,10 @@
 //! [VOLE-IHAT]: https://moderation-of-unlinkable-endorsements.github.io/internet-drafts/draft-authors-mole-vole-ihat.html
 //! [VOLE-ACT]: https://moderation-of-unlinkable-endorsements.github.io/internet-drafts/draft-authors-mole-vole-act.html
 
+// `Block::from_u128_const`, `as_bytes`/`as_bytes_mut`, and NEON `reduce` assume little-endian layout.
+#[cfg(not(target_endian = "little"))]
+compile_error!("vole-mole requires a little-endian target");
+
 pub mod act;
 mod circuit;
 pub mod ihat;

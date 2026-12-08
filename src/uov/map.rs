@@ -68,7 +68,7 @@ pub(super) fn reduce45<B: Backend>(acc: Acc45<B>) -> Ch45<B> {
 /// acc += sum_t coeffs[t] * vec_t, where vec_t is the M-byte vector at `off + M * t` in `base`.
 #[inline(always)]
 pub(super) fn row_madd<B: Backend>(acc: &mut Acc45<B>, base: &[u8], off: usize, coeffs: &[u8]) {
-    assert!(off + M * coeffs.len() <= base.len());
+    assert!(coeffs.len().checked_mul(M).and_then(|n| off.checked_add(n)).is_some_and(|end| end <= base.len()));
     let p = unsafe { base.as_ptr().add(off) };
     let pairs = coeffs.len() / 2;
     for t in 0..pairs {
@@ -105,7 +105,7 @@ pub(super) fn lincomb_kernel<B: Backend>(xs: &[Ch45<B>], cs: &[[u8; M]], dst: &m
         }
         for (jj, a) in acc.into_iter().enumerate() {
             let o = off(jb + jj);
-            assert!(o + M <= dst.len());
+            assert!(o.checked_add(M).is_some_and(|end| end <= dst.len()));
             let r = reduce45::<B>(a);
             unsafe {
                 let p = dst.as_mut_ptr().add(o);
@@ -119,8 +119,8 @@ pub(super) fn lincomb_kernel<B: Backend>(xs: &[Ch45<B>], cs: &[[u8; M]], dst: &m
 /// dst = sum_i coeffs[i] * src[i * L..(i + 1) * L].
 pub(super) fn lincomb_long<B: Backend, const L: usize>(dst: &mut [u8; L], src: &[u8], coeffs: &[u8]) {
     const G: usize = 8;
-    assert!(L >= 16 && L <= 2048);
-    assert!(coeffs.len() * L <= src.len());
+    const { assert!(L >= 16 && L <= 2048) };
+    assert!(coeffs.len().checked_mul(L).is_some_and(|end| end <= src.len()));
     // Chunk offsets, with the last chunk overlapping its predecessor and the list padded to a
     // multiple of G by repeating the last offset.
     let n_chunks = L.div_ceil(16);

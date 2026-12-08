@@ -294,7 +294,7 @@ impl<'a> AnchorSet<'a> {
     /// Returns [`Error::InvalidAnchorSet`] if `keys` is empty, has more than [`MAX_ANCHORS`] keys,
     /// or has a repeated key.
     pub fn new(keys: impl IntoIterator<Item = &'a PublicKey>) -> Result<Self, Error> {
-        let keys: Vec<_> = keys.into_iter().map(PublicKey::uov).collect();
+        let keys: Vec<_> = keys.into_iter().take(MAX_ANCHORS + 1).map(PublicKey::uov).collect();
         if keys.is_empty() || keys.len() > MAX_ANCHORS {
             return Err(Error::InvalidAnchorSet);
         }

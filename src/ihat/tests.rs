@@ -118,3 +118,10 @@ fn ihat_kat_is_generated() {
         _ => None,
     });
 }
+
+#[test]
+fn anchor_set_rejects_infinite_iterator() {
+    let sk = SecretKey::new(&[0; SECRET_KEY_BYTES]);
+    let pk = sk.public_key();
+    assert_eq!(AnchorSet::new(core::iter::repeat(pk)).err(), Some(Error::InvalidAnchorSet));
+}

@@ -176,6 +176,7 @@ impl<const RATE: usize> ShakeX4<RATE> {
 
     /// Absorb a different input into each instance.
     pub fn update(&mut self, data: [&[u8]; 4]) {
+        debug_assert!(!self.squeezing);
         let n = data[0].len();
         debug_assert!(data.iter().all(|d| d.len() == n));
         let mut off = 0;
@@ -210,6 +211,7 @@ impl<const RATE: usize> ShakeX4<RATE> {
             self.squeezing = true;
         }
         let n = out[0].len();
+        debug_assert!(out.iter().all(|o| o.len() == n));
         let mut out = out;
         let mut off = 0;
         while off < n {
