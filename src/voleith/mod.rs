@@ -75,7 +75,20 @@ pub trait Relation {
     /// [`prove_commit`] gets an empty suffix.
     const WITNESS_PREFIX_BYTES: usize = Self::WITNESS_BYTES;
     const DST: Dst;
-    const LAYOUT: Layout = Layout::new::<Self::Params>(Self::WITNESS_BYTES);
+
+    /// Whether to reuse the first 128 witness bits as the CRT VOLE gate label rows instead of
+    /// allocating 128 separate corrected rows after the witness.
+    ///
+    /// **Security requirement:** setting this to `true` ties the CRT gate label offset to
+    /// `witness[0..16]` via the public witness correction `d = u ^ w`, letting a verifier test a
+    /// guess for `witness[0..16]` (and, with a correct guess, recover the CRT VOLE masks). Only
+    /// set this to `true` when `witness[0..16]` has 128 bits of uniform secret min-entropy unknown
+    /// to the verifier (and `WITNESS_BYTES >= 16`). Leaving this `false` (the default) is safe for
+    /// generic relations and adds `(TAU - 1) * 16` bytes per proof (256 for `Em128f`, 160 for
+    /// `Em128s`).
+    const REUSE_CRT_WITNESS: bool = false;
+
+    const LAYOUT: Layout = Layout::new::<Self::Params>(Self::WITNESS_BYTES, Self::REUSE_CRT_WITNESS);
 
     fn hash_instance(&self, h: &mut Shake128);
     fn constraints<Q: Qs>(&self, qs: &mut Q, chal2: &[u8; QS_CHALLENGE_BYTES]);
@@ -233,7 +246,7 @@ pub fn prove_commit<R: Relation>(
     }
     let chal2 = finish_chal2(h2, inst, delayed_instance, chal2_binder, corr);
 
-    let mut qs = qs::Prover::new(&witness, &pv.v[..p.corr_rows], &chal2);
+    let mut qs = qs::Prover::new(&witness, &pv.v[..p.witness_bytes * 8], &chal2);
     inst.constraints(&mut qs, &chal2);
     let qs_check = qs.prove(&pv.u_mask, &pv.v_mask, &mut proof[p.off_qs_proof..p.off_open]);
 
@@ -326,12 +339,12 @@ pub fn verify_commit<R: Relation>(inst: &R, pending: PendingVerification<'_, R>,
     let corr = &proof[p.off_correction..p.off_correction + p.witness_bytes];
     let chal2 = finish_chal2(h2, inst, delayed_instance, chal2_binder, corr);
 
-    for (i, q) in vv.q[..p.corr_rows].iter_mut().enumerate() {
+    for (i, q) in vv.q[..p.witness_bytes * 8].iter_mut().enumerate() {
         *q ^= vv.delta & Block::mask(((corr[i / 8] >> (i % 8)) & 1) as u64);
     }
 
     let qs_proof = &proof[p.off_qs_proof..p.off_qs_proof + QS_PROOF_BYTES];
-    let mut qs = qs::Verifier::new(&vv.q[..p.corr_rows], vv.delta, &chal2);
+    let mut qs = qs::Verifier::new(&vv.q[..p.witness_bytes * 8], vv.delta, &chal2);
     inst.constraints(&mut qs, &chal2);
     let qs_check = qs.verify(&vv.q_mask, qs_proof);
 
@@ -349,11 +362,12 @@ mod tests {
     use super::*;
 
     /// Knowledge of w with w[0] * w[1] = inst[0] in GF(2^8) and all bits being bits.
-    struct Toy<P>(u8, PhantomData<P>);
-    impl<P: ParamSet> Relation for Toy<P> {
+    struct Toy<P, const W: usize, const REUSE: bool>(u8, PhantomData<P>);
+    impl<P: ParamSet, const W: usize, const REUSE: bool> Relation for Toy<P, W, REUSE> {
         type Params = P;
-        const WITNESS_BYTES: usize = 32;
+        const WITNESS_BYTES: usize = W;
         const DST: Dst = *b"toy\0\0\0\0";
+        const REUSE_CRT_WITNESS: bool = REUSE;
         fn hash_instance(&self, h: &mut Shake128) {
             h.update_byte(self.0);
         }
@@ -369,9 +383,32 @@ mod tests {
             let x = qs.val_add(&ab, &c);
             let x9 = qs.val_lift::<2, 9>(&x);
             qs.add_constraint(&x9);
-            let bit = qs.witness_bit(17);
+            let bit = qs.witness_bit(if 8 * Self::WITNESS_BYTES > 17 { 17 } else { 0 });
             let y = qs.bit_val_mul::<1, 2, 3>(&bit, &x);
             qs.add_constraint(&y);
+        }
+    }
+
+    /// Minimal 1-byte witness relation using the default `REUSE_CRT_WITNESS` (= false):
+    /// proves knowledge of `w[0]` with `w[0]^2 = inst` in GF(2^8).
+    struct Toy1<P>(u8, PhantomData<P>);
+    impl<P: ParamSet> Relation for Toy1<P> {
+        type Params = P;
+        const WITNESS_BYTES: usize = 1;
+        const DST: Dst = *b"toy1\0\0\0";
+        fn hash_instance(&self, h: &mut Shake128) {
+            h.update_byte(self.0);
+        }
+        fn constraints<Q: Qs>(&self, qs: &mut Q, _chal2: &[u8; QS_CHALLENGE_BYTES]) {
+            for i in 0..8 {
+                let b = qs.witness_bit(i);
+                qs.add_bit_constraint(&b);
+            }
+            let a = qs.witness_byte(0);
+            let a2 = qs.val_mul::<1, 1, 2>(&a, &a);
+            let c = qs.val_const::<2>(embed8(self.0));
+            let x = qs.val_add(&a2, &c);
+            qs.add_constraint(&x);
         }
     }
 
@@ -387,16 +424,29 @@ mod tests {
         r
     }
 
-    fn roundtrip<P: ParamSet>() {
-        let w: Vec<u8> = (0..32u8).map(|i| i.wrapping_mul(37) ^ 0x5a).collect();
-        let inst = Toy::<P>(gf256_mul(w[0], w[1]), PhantomData);
+    fn roundtrip<P: ParamSet, const W: usize, const REUSE: bool>() {
+        let w: Vec<u8> = (0..W).map(|i| (i as u8).wrapping_mul(37) ^ 0x5a).collect();
+        let inst = Toy::<P, W, REUSE>(gf256_mul(w[0], w[1]), PhantomData);
         let proof = prove(&inst, &w, &[7; 16]);
+        let l = Toy::<P, W, REUSE>::LAYOUT;
+        assert_eq!(proof.len(), l.proof_bytes);
         assert!(verify(&inst, &proof));
-        assert!(!verify(&Toy::<P>(inst.0 ^ 1, PhantomData), &proof));
-        let l = Toy::<P>::LAYOUT;
-        for off in
-            [0, l.off_cmult + 1, l.off_vole_check + 3, l.off_qs_proof + 5, l.off_correction, l.off_open + 7, l.off_ctr]
-        {
+        assert!(!verify(&Toy::<P, W, REUSE>(inst.0 ^ 1, PhantomData), &proof));
+        let mut tamper_offsets = vec![
+            0,
+            l.off_cmult + 1,
+            l.off_vole_check + 3,
+            l.off_qs_proof + 5,
+            l.off_correction,
+            l.off_open + 7,
+            l.off_ctr,
+        ];
+        if !REUSE {
+            // Also tamper inside the separate label-row portion of the inter-tree corrections.
+            tamper_offsets.push(l.off_corrections + l.witness_bytes);
+            tamper_offsets.push(l.off_cmult - 1);
+        }
+        for off in tamper_offsets {
             let mut bad = proof.clone();
             bad[off] ^= 1;
             assert!(!verify(&inst, &bad), "tamper at {off}");
@@ -409,30 +459,79 @@ mod tests {
     }
 
     #[test]
-    fn roundtrip_128f() {
-        roundtrip::<Em128f>();
+    fn roundtrip_128f_reuse() {
+        roundtrip::<Em128f, 32, true>();
     }
 
     #[test]
-    fn roundtrip_128s() {
-        roundtrip::<Em128s>();
+    fn roundtrip_128s_reuse() {
+        roundtrip::<Em128s, 32, true>();
+    }
+
+    #[test]
+    fn roundtrip_128f_separate_labels() {
+        roundtrip::<Em128f, 2, false>();
+        roundtrip::<Em128f, 8, false>();
+        roundtrip::<Em128f, 19, false>();
+        roundtrip::<Em128f, 32, false>();
+        roundtrip::<Em128f, 343, false>();
+    }
+
+    #[test]
+    fn roundtrip_128s_separate_labels() {
+        roundtrip::<Em128s, 2, false>();
+        roundtrip::<Em128s, 8, false>();
+        roundtrip::<Em128s, 19, false>();
+        roundtrip::<Em128s, 32, false>();
+        roundtrip::<Em128s, 343, false>();
+    }
+
+    #[test]
+    fn roundtrip_default_short_1byte() {
+        const {
+            assert!(!Toy1::<Em128f>::REUSE_CRT_WITNESS);
+            assert!(!Toy1::<Em128s>::REUSE_CRT_WITNESS);
+            assert!(Toy1::<Em128f>::LAYOUT.label_byte_offset == 1);
+            assert!(Toy1::<Em128s>::LAYOUT.label_byte_offset == 1);
+        }
+
+        let w = [0x5au8];
+        let y = gf256_mul(w[0], w[0]);
+
+        let inst_f = Toy1::<Em128f>(y, PhantomData);
+        let proof_f = prove(&inst_f, &w, &[9; 16]);
+        assert!(verify(&inst_f, &proof_f));
+        assert!(!verify(&Toy1::<Em128f>(y ^ 1, PhantomData), &proof_f));
+
+        let inst_s = Toy1::<Em128s>(y, PhantomData);
+        let proof_s = prove(&inst_s, &w, &[9; 16]);
+        assert!(verify(&inst_s, &proof_s));
+        assert!(!verify(&Toy1::<Em128s>(y ^ 1, PhantomData), &proof_s));
     }
 
     #[test]
     fn proof_sizes() {
-        assert_eq!(Layout::new::<Em128f>(847).proof_bytes, 17319);
-        assert_eq!(Layout::new::<Em128s>(847).proof_bytes, 12013);
+        // From upstream's docs/perf.md: an ACT spend proof is 17319 bytes with FAEST-EM-128f and
+        // 12013 bytes with FAEST-EM-128s (with REUSE_CRT_WITNESS = true).
+        assert_eq!(Layout::new::<Em128f>(847, true).proof_bytes, 17319);
+        assert_eq!(Layout::new::<Em128s>(847, true).proof_bytes, 12013);
+        // Separate label rows add (TAU - 1) * 16 bytes: 256 for Em128f, 160 for Em128s.
+        assert_eq!(Layout::new::<Em128f>(847, false).proof_bytes, 17319 + 256);
+        assert_eq!(Layout::new::<Em128s>(847, false).proof_bytes, 12013 + 160);
+        assert_eq!(proof_bytes::<Toy<Em128f, 32, false>>() - proof_bytes::<Toy<Em128f, 32, true>>(), 256);
+        assert_eq!(proof_bytes::<Toy<Em128s, 32, false>>() - proof_bytes::<Toy<Em128s, 32, true>>(), 160);
     }
 
     /// Toy relation for voleith test vectors: knowledge of w with w[2k] * w[2k + 1] = x[k] in
     /// GF(2^8) for each k, and all bits being bits. The products are checked as a random linear
     /// combination with coefficients derived from chal2.
-    struct KatToy<P, const PREFIX: usize>([u8; 16], PhantomData<P>);
-    impl<P: ParamSet, const PREFIX: usize> Relation for KatToy<P, PREFIX> {
+    struct KatToy<P, const PREFIX: usize, const REUSE: bool = true>([u8; 16], PhantomData<P>);
+    impl<P: ParamSet, const PREFIX: usize, const REUSE: bool> Relation for KatToy<P, PREFIX, REUSE> {
         type Params = P;
         const WITNESS_BYTES: usize = 32;
         const WITNESS_PREFIX_BYTES: usize = PREFIX;
         const DST: Dst = *b"voletoy";
+        const REUSE_CRT_WITNESS: bool = REUSE;
         fn hash_instance(&self, h: &mut Shake128) {
             h.update(&self.0);
         }
@@ -552,8 +651,8 @@ mod tests {
         crate::kat::check_or_regenerate("voleith_kat.json", &generate_kat(), &|key, case| {
             let witness_bytes = KatToy::<Em128f, 32>::WITNESS_BYTES;
             match (key, case.get("params")?.as_str()?) {
-                ("proof", "Em128f") => Some((0, Layout::new::<Em128f>(witness_bytes))),
-                ("proof", "Em128s") => Some((0, Layout::new::<Em128s>(witness_bytes))),
+                ("proof", "Em128f") => Some((0, Layout::new::<Em128f>(witness_bytes, true))),
+                ("proof", "Em128s") => Some((0, Layout::new::<Em128s>(witness_bytes, true))),
                 _ => None,
             }
         });
@@ -593,5 +692,34 @@ mod tests {
         assert!(vole_reconstruct(&proof, None, b"").is_some_and(|v| verify_commit(&inst, v, b"binder")));
         let p = R::LAYOUT;
         assert_eq!(base, [&proof[..p.off_correction + 16], &proof[p.off_iv_pre..p.off_iv_pre + 16]].concat());
+    }
+
+    #[test]
+    fn two_step_separate_labels() {
+        fn check<P: ParamSet, const PREFIX: usize>() {
+            type R<P, const PREFIX: usize> = KatToy<P, PREFIX, false>;
+            const { assert!(!R::<P, PREFIX>::REUSE_CRT_WITNESS) };
+            let w: [u8; 32] = core::array::from_fn(|i| (i as u8).wrapping_mul(29) ^ 0x3c);
+            let x: [u8; 16] = core::array::from_fn(|k| gf256_mul(w[2 * k], w[2 * k + 1]));
+            let inst = KatToy::<P, PREFIX, false>(x, PhantomData);
+            let rho = [0x42; 16];
+            let pending = vole_gen(None, &w[..PREFIX], &rho, b"chal1");
+            let proof = prove_commit(&inst, &w[PREFIX..], pending, b"chal2");
+            assert!(vole_reconstruct(&proof, None, b"chal1").is_some_and(|v| verify_commit(&inst, v, b"chal2")));
+            assert!(
+                !vole_reconstruct(&proof, Some(&inst), b"chal1").is_some_and(|v| verify_commit(&inst, v, b"chal2"))
+            );
+            assert!(!vole_reconstruct(&proof, None, b"wrong").is_some_and(|v| verify_commit(&inst, v, b"chal2")));
+            assert!(!vole_reconstruct(&proof, None, b"chal1").is_some_and(|v| verify_commit(&inst, v, b"wrong")));
+            // Tampering inside the separate label-row portion of the inter-tree corrections fails.
+            let p = R::<P, PREFIX>::LAYOUT;
+            let mut bad = proof.clone();
+            bad[p.off_corrections + p.witness_bytes] ^= 1;
+            assert!(!vole_reconstruct(&bad, None, b"chal1").is_some_and(|v| verify_commit(&inst, v, b"chal2")));
+        }
+        check::<Em128f, 8>();
+        check::<Em128f, 16>();
+        check::<Em128s, 8>();
+        check::<Em128s, 16>();
     }
 }

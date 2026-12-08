@@ -113,8 +113,8 @@ fn generate_kat() -> Value {
 #[test]
 fn ihat_kat_is_generated() {
     check_or_regenerate("ihat_kat.json", &generate_kat(), &|key, _| match key {
-        "issue_request" => Some((M, Layout::new::<VoleithParams>(issue::ISSUE_WITNESS_BYTES))),
-        "redeem_request" => Some((NF_BYTES, Layout::new::<VoleithParams>(redeem::REDEEM_WITNESS_BYTES))),
+        "issue_request" => Some((M, Layout::new::<VoleithParams>(issue::ISSUE_WITNESS_BYTES, true))),
+        "redeem_request" => Some((NF_BYTES, Layout::new::<VoleithParams>(redeem::REDEEM_WITNESS_BYTES, true))),
         _ => None,
     });
 }

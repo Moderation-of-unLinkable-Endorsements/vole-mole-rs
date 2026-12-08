@@ -113,9 +113,13 @@ const _: () = {
 #[derive(Clone, Copy, Debug)]
 pub struct Layout {
     pub witness_bytes: usize,
-    /// Rows corrected to the witness (= witness bits).
+    /// Rows corrected across trees (witness bits, plus 128 separate CRT label rows when
+    /// `reuse_crt_witness` is `false`).
     pub corr_rows: usize,
     pub corr_bytes: usize,
+    /// Byte offset of the 128 CRT label rows in each VOLE column (`0` when reusing the witness
+    /// prefix, `witness_bytes` when using separate label rows).
+    pub label_byte_offset: usize,
     /// Length of a VOLE column in blocks.
     pub col_blocks: usize,
     /// Bytes of each small VOLE beyond the corrected rows.
@@ -134,13 +138,24 @@ pub struct Layout {
 }
 
 impl Layout {
-    pub const fn new<P: ParamSet>(witness_bytes: usize) -> Layout {
-        let corr_rows = witness_bytes * 8;
+    pub const fn new<P: ParamSet>(witness_bytes: usize, reuse_crt_witness: bool) -> Layout {
+        if reuse_crt_witness {
+            assert!(
+                witness_bytes >= 16,
+                "REUSE_CRT_WITNESS requires at least 16 witness bytes for the 128 CRT label rows"
+            );
+        }
+        let label_bytes = if reuse_crt_witness { 0 } else { 16 };
+        let label_byte_offset = if reuse_crt_witness { 0 } else { witness_bytes };
+        let corr_bytes = witness_bytes + label_bytes;
+        let corr_rows = corr_bytes * 8;
         let vole_rows = corr_rows + N_MASK * P::MAX_USED_K;
         let rows_padded = vole_rows.div_ceil(256) * 256;
         let col_blocks = rows_padded / 128;
-        let corr_bytes = witness_bytes;
         let extra_bytes = vole_rows.div_ceil(8) - corr_bytes;
+
+        assert!(label_byte_offset + 16 <= corr_bytes);
+        assert!(corr_rows <= vole_rows);
 
         let off_corrections = 0;
         let off_cmult = off_corrections + corr_bytes * (P::TAU - 1);
@@ -156,6 +171,7 @@ impl Layout {
             witness_bytes,
             corr_rows,
             corr_bytes,
+            label_byte_offset,
             col_blocks,
             extra_bytes,
             off_corrections,
@@ -189,5 +205,38 @@ mod tests {
             assert_eq!((Em128s::tree_k(i), Em128s::tree_col(i)), (11, 11 * i));
         }
         assert_eq!((Em128s::MAX_USED_K, Em128s::COMMIT_LEAVES), (11, 11 * 2048));
+    }
+
+    #[test]
+    #[should_panic(expected = "REUSE_CRT_WITNESS requires at least 16 witness bytes")]
+    fn reuse_requires_16_bytes() {
+        let _ = Layout::new::<Em128f>(15, true);
+    }
+
+    #[test]
+    fn separate_label_rows_layout() {
+        for wit in [1, 8, 16, 19, 343, 847] {
+            let sep_f = Layout::new::<Em128f>(wit, false);
+            assert_eq!(sep_f.corr_bytes, wit + 16);
+            assert_eq!(sep_f.corr_rows, (wit + 16) * 8);
+            assert_eq!(sep_f.label_byte_offset, wit);
+            assert_eq!(sep_f.off_qs_proof - sep_f.off_correction, wit);
+            let sep_s = Layout::new::<Em128s>(wit, false);
+            assert_eq!(sep_s.corr_bytes, wit + 16);
+            assert_eq!(sep_s.corr_rows, (wit + 16) * 8);
+            assert_eq!(sep_s.label_byte_offset, wit);
+            assert_eq!(sep_s.off_qs_proof - sep_s.off_correction, wit);
+            if wit >= 16 {
+                let reuse_f = Layout::new::<Em128f>(wit, true);
+                assert_eq!(reuse_f.label_byte_offset, 0);
+                assert_eq!(sep_f.proof_bytes - reuse_f.proof_bytes, (Em128f::TAU - 1) * 16);
+                assert_eq!(sep_f.proof_bytes - reuse_f.proof_bytes, 256);
+
+                let reuse_s = Layout::new::<Em128s>(wit, true);
+                assert_eq!(reuse_s.label_byte_offset, 0);
+                assert_eq!(sep_s.proof_bytes - reuse_s.proof_bytes, (Em128s::TAU - 1) * 16);
+                assert_eq!(sep_s.proof_bytes - reuse_s.proof_bytes, 160);
+            }
+        }
     }
 }
