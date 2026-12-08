@@ -47,7 +47,7 @@ impl Relation for RedeemRelation<'_> {
         let b = add_selector_constraints(q, x.anchors.len(), REDEEM_WIT_OFF_B);
         let com_public = com_state(&[0; NF_KEY_BYTES], &x.ctx_iss, &[0; R_BYTES]);
         let com_in = qs_input(q, &com_public, &REDEEM_COM_TO_WIT);
-        let com_out = qs_keccak(q, &com_in, REDEEM_WIT_OFF_COM_STATES, STATE_BITS);
+        let com_out = qs_keccak(q, &com_in, REDEEM_WIT_OFF_COM_STATES, 8 * M);
         let der_public = derive_state(&[0; NF_KEY_BYTES], &x.ctx_red);
         let der_in = qs_input(q, &der_public, &REDEEM_DERIVE_TO_WIT);
         let der_out = qs_keccak(q, &der_in, REDEEM_WIT_OFF_DERIVE_STATES, 8 * NF_BYTES);

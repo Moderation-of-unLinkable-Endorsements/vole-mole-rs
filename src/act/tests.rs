@@ -161,3 +161,207 @@ fn act_kat_is_generated() {
         _ => None,
     });
 }
+
+fn issue_token(sk: &SecretKey, t_init: Credits, ctx_iss: &Context, seed_byte: u8) -> Token {
+    let (pending, req) = issue::issue_request_with_seed(t_init, ctx_iss, &[seed_byte; SEED_BYTES]).unwrap();
+    let resp = issue_response(sk, &req, t_init, ctx_iss).unwrap().expect("valid issue request");
+    pending.finalize_issue(sk.public_key(), &resp).expect("valid issue response")
+}
+
+#[test]
+fn zero_initial_credit() {
+    let sk = SecretKey::new(&[1u8; SECRET_KEY_BYTES]);
+    let ctx: Context = *b"act-ctx-zero-000";
+    assert_eq!(issue::issue_request_with_seed(0, &ctx, &[2u8; SEED_BYTES]).err(), Some(Error::ZeroInitialCredit));
+    let (_, valid_req) = issue::issue_request_with_seed(10, &ctx, &[2u8; SEED_BYTES]).unwrap();
+    assert_eq!(issue_response(&sk, &valid_req, 0, &ctx), Err(Error::ZeroInitialCredit));
+    assert_eq!(issue_response(&sk, &[], 0, &ctx), Err(Error::ZeroInitialCredit));
+}
+
+#[test]
+fn issue_negative_cases() {
+    let sk = SecretKey::new(&[10u8; SECRET_KEY_BYTES]);
+    let other_sk = SecretKey::new(&[11u8; SECRET_KEY_BYTES]);
+    let ctx: Context = *b"act-ctx-iss-0001";
+    let wrong_ctx: Context = *b"act-ctx-iss-0002";
+    let t_init = 100;
+
+    let (pending, req) = issue::issue_request_with_seed(t_init, &ctx, &[12u8; SEED_BYTES]).unwrap();
+    assert_eq!(req.len(), ISSUE_REQUEST_BYTES);
+
+    // Malformed request lengths.
+    assert_eq!(issue_response(&sk, &[], t_init, &ctx), Ok(None));
+    assert_eq!(issue_response(&sk, &req[..ISSUE_REQUEST_BYTES - 1], t_init, &ctx), Ok(None));
+    let mut too_long = req.clone();
+    too_long.push(0);
+    assert_eq!(issue_response(&sk, &too_long, t_init, &ctx), Ok(None));
+
+    // Wrong issuance context or initial credit.
+    assert_eq!(issue_response(&sk, &req, t_init, &wrong_ctx), Ok(None));
+    assert_eq!(issue_response(&sk, &req, t_init + 1, &ctx), Ok(None));
+    assert_eq!(issue_response(&sk, &req, t_init - 1, &ctx), Ok(None));
+
+    // Commitment and proof byte tampering.
+    for pos in [0, COMMITMENT_BYTES - 1, COMMITMENT_BYTES, COMMITMENT_BYTES + ISSUE_PROOF_BYTES / 2, req.len() - 1] {
+        let mut tampered = req.clone();
+        tampered[pos] ^= 1;
+        assert_eq!(issue_response(&sk, &tampered, t_init, &ctx), Ok(None), "tampered issue byte {pos}");
+    }
+
+    // Wrong issuer key or tampered response during finalize_issue.
+    let resp = issue_response(&sk, &req, t_init, &ctx).unwrap().unwrap();
+    assert!(pending.clone().finalize_issue(other_sk.public_key(), &resp).is_none());
+    for pos in [0, ISSUE_RESPONSE_BYTES - 1] {
+        let mut bad_resp = resp;
+        bad_resp[pos] ^= 1;
+        assert!(pending.clone().finalize_issue(sk.public_key(), &bad_resp).is_none());
+    }
+    assert!(pending.finalize_issue(sk.public_key(), &resp).is_some());
+}
+
+#[test]
+fn spend_negative_cases() {
+    let sk = SecretKey::new(&[20u8; SECRET_KEY_BYTES]);
+    let other_sk = SecretKey::new(&[21u8; SECRET_KEY_BYTES]);
+    let pk = sk.public_key();
+    let ctx: Context = *b"act-ctx-spd-0001";
+    let wrong_ctx: Context = *b"act-ctx-spd-0002";
+
+    let token = issue_token(&sk, 10, &ctx, 22);
+
+    // Wrong issuer key or issuance context.
+    assert_eq!(
+        token.clone().spend_request_with_seed(other_sk.public_key(), 1, &ctx, &[23u8; SEED_BYTES]).err(),
+        Some(Error::WrongIssuer),
+    );
+    assert_eq!(
+        token.clone().spend_request_with_seed(pk, 1, &wrong_ctx, &[23u8; SEED_BYTES]).err(),
+        Some(Error::WrongIssuer),
+    );
+
+    // Insufficient balance (x == 0).
+    assert_eq!(
+        token.clone().spend_request_with_seed(pk, 11, &ctx, &[23u8; SEED_BYTES]).err(),
+        Some(Error::InsufficientBalance),
+    );
+
+    // Valid spend producing a token with refund x = 5 (credit = 6, refund = 5, total = 11).
+    let (pend, sreq) = token.spend_request_with_seed(pk, 4, &ctx, &[24u8; SEED_BYTES]).unwrap();
+    assert_eq!(sreq.len(), SPEND_REQUEST_BYTES);
+
+    // Malformed spend request lengths.
+    assert!(spend_response(&sk, &[], &ctx, 5).is_none());
+    assert!(spend_response(&sk, &sreq[..SPEND_REQUEST_BYTES - 1], &ctx, 5).is_none());
+    let mut too_long = sreq.clone();
+    too_long.push(0);
+    assert!(spend_response(&sk, &too_long, &ctx, 5).is_none());
+
+    // Wrong issuance context or wrong issuer secret key.
+    assert!(spend_response(&sk, &sreq, &wrong_ctx, 5).is_none());
+    assert!(spend_response(&other_sk, &sreq, &ctx, 5).is_none());
+
+    // Spend request byte tampering across nf, d, c_next, and proof.
+    let proof_off = NF_BYTES + CREDIT_BYTES + COMMITMENT_BYTES;
+    for pos in
+        [0, NF_BYTES, NF_BYTES + CREDIT_BYTES, proof_off, proof_off + SPEND_PROOF_BYTES / 2, SPEND_REQUEST_BYTES - 1]
+    {
+        let mut tampered = sreq.clone();
+        tampered[pos] ^= 1;
+        assert!(spend_response(&sk, &tampered, &ctx, 5).is_none(), "tampered spend byte {pos}");
+    }
+
+    let sr = spend_response(&sk, &sreq, &ctx, 5).expect("valid spend");
+    assert_eq!(sr.response.len(), SPEND_RESPONSE_BYTES);
+
+    // Malformed or tampered spend responses and wrong issuer pk.
+    assert!(pend.clone().finalize_spend(other_sk.public_key(), &sr.response).is_none());
+    assert!(pend.clone().finalize_spend(pk, &[]).is_none());
+    assert!(pend.clone().finalize_spend(pk, &sr.response[..SPEND_RESPONSE_BYTES - 1]).is_none());
+    let mut long_resp = sr.response.clone();
+    long_resp.push(0);
+    assert!(pend.clone().finalize_spend(pk, &long_resp).is_none());
+    for pos in [0, CREDIT_BYTES, SPEND_RESPONSE_BYTES - 1] {
+        let mut bad_resp = sr.response.clone();
+        bad_resp[pos] ^= 1;
+        assert!(pend.clone().finalize_spend(pk, &bad_resp).is_none(), "tampered spend response byte {pos}");
+    }
+
+    // Insufficient balance with non-zero refund (6 + 5 = 11 < 12).
+    let next_token = pend.finalize_spend(pk, &sr.response).unwrap();
+    assert_eq!((next_token.credit(), next_token.refund()), (6, 5));
+    assert_eq!(
+        next_token.spend_request_with_seed(pk, 12, &ctx, &[25u8; SEED_BYTES]).err(),
+        Some(Error::InsufficientBalance),
+    );
+}
+
+#[test]
+fn spend_u64_max_boundaries() {
+    let sk = SecretKey::new(&[30u8; SECRET_KEY_BYTES]);
+    let pk = sk.public_key();
+    let ctx: Context = *b"act-ctx-max-0001";
+
+    // Start with t = u64::MAX, x = 0.
+    let tok_max = issue_token(&sk, u64::MAX, &ctx, 31);
+
+    // Obtain a token with t = u64::MAX, x = u64::MAX via a 0-credit spend with refund = u64::MAX.
+    let (pend, sreq) = tok_max.clone().spend_request_with_seed(pk, 0, &ctx, &[32u8; SEED_BYTES]).unwrap();
+    let sr = spend_response(&sk, &sreq, &ctx, u64::MAX).expect("valid 0-spend");
+    let tok_max_max = pend.finalize_spend(pk, &sr.response).unwrap();
+    assert_eq!((tok_max_max.credit(), tok_max_max.refund()), (u64::MAX, u64::MAX));
+
+    // t = u64::MAX, x = u64::MAX: d < u64::MAX overflows change.
+    assert_eq!(
+        tok_max_max.clone().spend_request_with_seed(pk, 0, &ctx, &[33u8; SEED_BYTES]).err(),
+        Some(Error::ChangeOverflow),
+    );
+    assert_eq!(
+        tok_max_max.clone().spend_request_with_seed(pk, u64::MAX - 1, &ctx, &[33u8; SEED_BYTES]).err(),
+        Some(Error::ChangeOverflow),
+    );
+    // t = u64::MAX, x = u64::MAX, d = u64::MAX -> t_next = u64::MAX (carry = 1, borrow = 1).
+    let (pend, sreq) = tok_max_max.spend_request_with_seed(pk, u64::MAX, &ctx, &[34u8; SEED_BYTES]).unwrap();
+    let sr = spend_response(&sk, &sreq, &ctx, 0).expect("max+max-max verifies");
+    assert_eq!(sr.d, u64::MAX);
+    let after = pend.finalize_spend(pk, &sr.response).unwrap();
+    assert_eq!((after.credit(), after.refund()), (u64::MAX, 0));
+
+    // Obtain a token with t = u64::MAX, x = 1.
+    let (pend, sreq) = tok_max.clone().spend_request_with_seed(pk, 0, &ctx, &[35u8; SEED_BYTES]).unwrap();
+    let sr = spend_response(&sk, &sreq, &ctx, 1).expect("valid 0-spend with refund 1");
+    let tok_max_1 = pend.finalize_spend(pk, &sr.response).unwrap();
+    assert_eq!((tok_max_1.credit(), tok_max_1.refund()), (u64::MAX, 1));
+
+    // t = u64::MAX, x = 1, d = 0 -> ChangeOverflow (carry = 1, borrow = 0).
+    assert_eq!(
+        tok_max_1.clone().spend_request_with_seed(pk, 0, &ctx, &[36u8; SEED_BYTES]).err(),
+        Some(Error::ChangeOverflow),
+    );
+    // t = u64::MAX, x = 1, d = 1 -> t_next = u64::MAX (carry = 1, borrow = 1).
+    let (pend, sreq) = tok_max_1.clone().spend_request_with_seed(pk, 1, &ctx, &[37u8; SEED_BYTES]).unwrap();
+    let sr = spend_response(&sk, &sreq, &ctx, 0).expect("max+1-1 verifies");
+    assert_eq!(sr.d, 1);
+    let after = pend.finalize_spend(pk, &sr.response).unwrap();
+    assert_eq!((after.credit(), after.refund()), (u64::MAX, 0));
+
+    // t = u64::MAX, x = 1, d = 2 -> t_next = u64::MAX - 1 (carry = 1, borrow = 1).
+    let (pend, sreq) = tok_max_1.spend_request_with_seed(pk, 2, &ctx, &[38u8; SEED_BYTES]).unwrap();
+    let sr = spend_response(&sk, &sreq, &ctx, 0).expect("max+1-2 verifies");
+    assert_eq!(sr.d, 2);
+    let after = pend.finalize_spend(pk, &sr.response).unwrap();
+    assert_eq!((after.credit(), after.refund()), (u64::MAX - 1, 0));
+
+    // Spend entire balance down to 0, then verify 0-balance token rejects d = 1 and accepts d = 0.
+    let (pend, sreq) = tok_max.spend_request_with_seed(pk, u64::MAX, &ctx, &[39u8; SEED_BYTES]).unwrap();
+    let sr = spend_response(&sk, &sreq, &ctx, 0).expect("max-max verifies");
+    let tok_zero = pend.finalize_spend(pk, &sr.response).unwrap();
+    assert_eq!((tok_zero.credit(), tok_zero.refund()), (0, 0));
+    assert_eq!(
+        tok_zero.clone().spend_request_with_seed(pk, 1, &ctx, &[40u8; SEED_BYTES]).err(),
+        Some(Error::InsufficientBalance),
+    );
+    let (pend, sreq) = tok_zero.spend_request_with_seed(pk, 0, &ctx, &[41u8; SEED_BYTES]).unwrap();
+    let sr = spend_response(&sk, &sreq, &ctx, 0).expect("0-0 verifies");
+    let tok_zero_next = pend.finalize_spend(pk, &sr.response).unwrap();
+    assert_eq!((tok_zero_next.credit(), tok_zero_next.refund()), (0, 0));
+}

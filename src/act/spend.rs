@@ -17,6 +17,7 @@
 use subtle::ConstantTimeEq;
 
 use super::*;
+use subtle::Choice;
 
 const SPEND_WIT_OFF_R: usize = 0;
 const SPEND_WIT_OFF_T: usize = SPEND_WIT_OFF_R + R_BYTES;
@@ -227,14 +228,13 @@ impl Token {
         if !bool::from(pk.uov().eval(&self.s).ct_eq(&tag(&commit(&self.nf, ctx_iss, self.t, &self.r), self.x))) {
             return Err(Error::WrongIssuer);
         }
-        let (lo, overflow) = self.t.overflowing_add(self.x);
-        if !overflow && d > lo {
-            return Err(Error::InsufficientBalance);
+        let (lo, carry) = self.t.overflowing_add(self.x);
+        let (t_next, borrow) = lo.overflowing_sub(d);
+        let carry = Choice::from(u8::from(carry));
+        let borrow = Choice::from(u8::from(borrow));
+        if bool::from(carry ^ borrow) {
+            return Err(if bool::from(carry) { Error::ChangeOverflow } else { Error::InsufficientBalance });
         }
-        if overflow && d <= lo {
-            return Err(Error::ChangeOverflow);
-        }
-        let t_next = lo.wrapping_sub(d);
 
         let (nf_next, r_next, rho) = expand_seed(&SPEND_SEED_DST, seed);
         let c_next = commit(&nf_next, ctx_iss, t_next, &r_next);

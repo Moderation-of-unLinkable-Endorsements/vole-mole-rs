@@ -84,7 +84,7 @@ pub use issue::{ISSUE_PROOF_BYTES, ISSUE_REQUEST_BYTES, issue_request, issue_res
 pub use redeem::{REDEEM_PROOF_BYTES, REDEEM_REQUEST_BYTES, finalize_redeem};
 
 use crate::circuit::keccak800::{
-    self, COMMITTED_STATES_BYTES, InputMap, OUTPUT_DEGREE, STATE_BITS, State, input_map, qs_byte, qs_input, qs_keccak,
+    self, COMMITTED_STATES_BYTES, InputMap, OUTPUT_DEGREE, State, input_map, qs_byte, qs_input, qs_keccak,
 };
 use crate::circuit::uov::{Combination, qs_eval_combined_public_map};
 use crate::circuit::{add_bit_constraints, add_output_constraints};

@@ -25,7 +25,8 @@ const ONES: u64 = 0x0101_0101_0101_0101;
 
 #[inline(always)]
 fn xtime(x: u64) -> u64 {
-    ((x & LO7) << 1) ^ (((x >> 7) & ONES) * 0x1b)
+    let hi = (x >> 7) & ONES;
+    ((x & LO7) << 1) ^ (hi << 4) ^ (hi << 3) ^ (hi << 1) ^ hi
 }
 
 impl Backend for Soft {
@@ -39,7 +40,7 @@ impl Backend for Soft {
     }
     #[inline(always)]
     fn splat(b: u8) -> [u64; 2] {
-        [ONES * b as u64; 2]
+        [u64::from_ne_bytes([b; 8]); 2]
     }
     #[inline(always)]
     unsafe fn load(p: *const u8) -> [u64; 2] {
