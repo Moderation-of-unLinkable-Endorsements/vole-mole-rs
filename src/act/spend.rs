@@ -14,6 +14,8 @@
 
 //! Spending credit from a token, and issuance of the token for the change.
 
+use subtle::ConstantTimeEq;
+
 use super::*;
 
 const SPEND_WIT_OFF_R: usize = 0;
@@ -219,7 +221,7 @@ impl Token {
         ctx_iss: &Context,
         seed: &Seed,
     ) -> Result<(PendingSpend, Vec<u8>), Error> {
-        if pk.uov().eval(&self.s) != tag(&commit(&self.nf, ctx_iss, self.t, &self.r), self.x) {
+        if !bool::from(pk.uov().eval(&self.s).ct_eq(&tag(&commit(&self.nf, ctx_iss, self.t, &self.r), self.x))) {
             return Err(Error::WrongIssuer);
         }
         let (lo, overflow) = self.t.overflowing_add(self.x);

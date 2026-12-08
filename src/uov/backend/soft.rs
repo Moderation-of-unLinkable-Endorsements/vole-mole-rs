@@ -14,6 +14,8 @@
 
 //! Portable backend: bitwise multiplication on pairs of u64 lanes.
 
+use subtle::{Choice, ConditionallySelectable};
+
 use super::Backend;
 
 pub(crate) struct Soft;
@@ -71,9 +73,9 @@ impl Backend for Soft {
     fn madd(acc: &mut [u64; 2], a: [u64; 2], c: u8) {
         let mut x = a;
         for i in 0..8 {
-            let m = 0u64.wrapping_sub(((c >> i) & 1) as u64);
-            acc[0] ^= x[0] & m;
-            acc[1] ^= x[1] & m;
+            let bit = Choice::from((c >> i) & 1);
+            acc[0] ^= u64::conditional_select(&0, &x[0], bit);
+            acc[1] ^= u64::conditional_select(&0, &x[1], bit);
             x = [xtime(x[0]), xtime(x[1])];
         }
     }
@@ -83,6 +85,12 @@ impl Backend for Soft {
     }
     #[inline(always)]
     fn mul_u8(a: u8, b: u8) -> u8 {
-        super::gf_mul(a, b)
+        let mut r = 0u8;
+        let mut a = a;
+        for i in 0..8 {
+            r ^= u8::conditional_select(&0, &a, Choice::from((b >> i) & 1));
+            a = (a << 1) ^ u8::conditional_select(&0, &0x1b, Choice::from(a >> 7));
+        }
+        r
     }
 }

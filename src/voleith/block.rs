@@ -20,6 +20,8 @@
 
 use core::ops::{BitAnd, BitAndAssign, BitXor, BitXorAssign};
 
+use subtle::{Choice, ConditionallySelectable};
+
 #[cfg(all(target_arch = "aarch64", target_feature = "neon", target_feature = "aes"))]
 pub(crate) mod imp {
     use core::arch::aarch64::*;
@@ -346,10 +348,16 @@ impl Block {
     pub fn store(self, out: &mut [u8]) {
         imp::store(self.0, (&mut out[..16]).try_into().unwrap());
     }
+    /// All ones if `choice` is true, zero if it's false.
+    #[inline(always)]
+    fn from_choice(choice: Choice) -> Block {
+        Block(imp::splat_u64(u64::conditional_select(&0, &u64::MAX, choice)))
+    }
     /// All ones if `bit` is 1, zero if it's 0. `bit` must be 0 or 1.
     #[inline(always)]
     pub fn mask(bit: u64) -> Block {
-        Block(imp::splat_u64(0u64.wrapping_sub(bit)))
+        debug_assert!(bit <= 1);
+        Block::from_choice(Choice::from(bit as u8))
     }
     /// Lane-wise addition of 32-bit integers.
     #[inline(always)]
@@ -434,6 +442,14 @@ impl BitAndAssign for Block {
     }
 }
 
+impl ConditionallySelectable for Block {
+    #[inline(always)]
+    fn conditional_select(a: &Self, b: &Self, choice: Choice) -> Self {
+        let mask = Block::from_choice(choice);
+        *a ^ ((*a ^ *b) & mask)
+    }
+}
+
 /// View blocks as their little-endian bytes.
 #[inline(always)]
 pub fn as_bytes(b: &[Block]) -> &[u8] {
@@ -479,5 +495,9 @@ mod tests {
         assert_eq!(Block::from_u128_const(5), Block::from_u64(5, 0));
         let bytes: [u8; 16] = core::array::from_fn(|i| i as u8);
         assert_eq!(Block::from_bytes(&bytes).to_u128(), u128::from_le_bytes(bytes));
+        assert_eq!(Block::mask(0), Block::ZERO);
+        assert_eq!(Block::mask(1), Block::ONES);
+        assert_eq!(Block::conditional_select(&a, &b, Choice::from(0)), a);
+        assert_eq!(Block::conditional_select(&a, &b, Choice::from(1)), b);
     }
 }
