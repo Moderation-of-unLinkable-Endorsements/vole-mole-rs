@@ -367,25 +367,18 @@ mod tests {
     use crate::voleith::block::Block;
     use crate::voleith::qs::Prover;
 
-    fn unhex(s: &str) -> Vec<u8> {
-        (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
-    }
-
     #[test]
     fn known_answers() {
-        let kat = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/keccak_kat.txt"));
-        let mut input = None;
-        let mut n = 0;
-        for line in kat.lines() {
-            if let Some(h) = line.strip_prefix("input ") {
-                input = Some(unhex(h));
-            } else if let Some(h) = line.strip_prefix("output ") {
-                let inp: State = input.take().unwrap().try_into().unwrap();
-                assert_eq!(keccak_p800(inp).to_vec(), unhex(h));
-                n += 1;
-            }
+        use crate::kat::unhex;
+        let kat: serde_json::Value =
+            serde_json::from_str(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/keccak_kat.json")))
+                .unwrap();
+        let cases = kat["cases"].as_array().unwrap();
+        assert!(!cases.is_empty());
+        for case in cases {
+            let input: State = unhex(case["input"].as_str().unwrap()).try_into().unwrap();
+            assert_eq!(keccak_p800(input).to_vec(), unhex(case["output"].as_str().unwrap()));
         }
-        assert!(n > 0);
     }
 
     #[test]
