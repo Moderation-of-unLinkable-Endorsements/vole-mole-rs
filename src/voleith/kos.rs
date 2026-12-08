@@ -14,6 +14,8 @@
 
 //! The KOS-style VOLE consistency check (with CRT masks).
 
+use subtle::{Choice, ConditionallySelectable};
+
 use crate::voleith::block::Block;
 use crate::voleith::gf128::{HashKey, Hasher, Wide, mul};
 use crate::voleith::hash::Shake128;
@@ -63,19 +65,14 @@ fn hash_rows(ch: &Challenge, rows: &[Block], mask: &[Block]) -> [Block; 5] {
 fn hash_bits(ch: &Challenge, u: &[u8], mask: &[Block]) -> [Block; 5] {
     core::array::from_fn(|i| {
         let k = &ch.keys[i];
-        // table[b] = Σ_j b_j k^(7-j)
-        let mut table = [Block::ZERO; 256];
-        for j in 0..8 {
-            let p = if j == 7 { Block::from_u128(1) } else { k.pow(7 - j) };
-            let bit = 1usize << j;
-            for b in 0..bit {
-                table[b | bit] = table[b] ^ p;
-            }
-        }
         let k8 = k.pow(8);
         let mut s = Block::ZERO;
         for &b in u {
-            s = mul(s, k8) ^ table[b as usize];
+            let mut byte_sum = Block::from_u64(((b >> 7) & 1) as u64, 0);
+            for j in 0..7 {
+                byte_sum ^= Block::conditional_select(&Block::ZERO, &k.pow(7 - j), Choice::from((b >> j) & 1));
+            }
+            s = mul(s, k8) ^ byte_sum;
         }
         let mut acc = Wide::mul(s, k8);
         for j in 0..7 {
@@ -120,4 +117,38 @@ pub fn receiver(chal: &[u8], delta: Block, q: &[Block], q_mask: &[Block; N_MASK]
         *x ^= mul(delta, Block::load(&proof[16 * i..]));
     }
     absorb(&hq, hasher);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hash_bits_matches_horner() {
+        let mut chal = [0u8; 136];
+        for (i, b) in chal.iter_mut().enumerate() {
+            *b = (i as u8).wrapping_mul(37) ^ 0x5a;
+        }
+        let ch = Challenge::load(&chal);
+        let u: Vec<u8> = (0..19u8).map(|i| i.wrapping_mul(73) ^ 0xa5).collect();
+        let mask: [Block; N_MASK] = core::array::from_fn(|i| Block::from_u64(i as u64 * 0x9e37_79b9, !i as u64));
+
+        let got = hash_bits(&ch, &u, &mask);
+        for (i, k) in ch.keys.iter().enumerate() {
+            let k1 = k.pow(1);
+            let mut want = Block::ZERO;
+            for &b in &u {
+                for j in 0..8 {
+                    want = mul(want, k1);
+                    if (b >> j) & 1 == 1 {
+                        want ^= Block::from_u128(1);
+                    }
+                }
+            }
+            for &m in &mask[..N_EXTRA] {
+                want = mul(want, k1) ^ m;
+            }
+            assert_eq!(got[i], want, "key {i}");
+        }
+    }
 }
