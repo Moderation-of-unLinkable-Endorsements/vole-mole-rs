@@ -91,11 +91,14 @@ pub(super) struct SpendRelation<'a> {
 
 impl Relation for SpendRelation<'_> {
     type Params = VoleithParams;
-    const WITNESS_BYTES: usize = SPEND_WITNESS_BYTES;
     const DST: Dst = SPEND_PROOF_DST;
     // The witness starts with the 16-byte uniform commitment opening `r` that is never revealed
     // and is thus safe to reuse for this purpose.
     const REUSE_CRT_WITNESS: bool = true;
+
+    fn witness_bytes(&self) -> usize {
+        SPEND_WITNESS_BYTES
+    }
 
     fn hash_instance(&self, h: &mut Shake128) {
         h.update(self.pk.digest())
@@ -190,7 +193,7 @@ pub(super) fn encode_spend_witness(st: &SpendState, d: Credits, ctx_iss: &Contex
     w
 }
 
-pub const SPEND_PROOF_BYTES: usize = voleith::proof_bytes::<SpendRelation>();
+pub const SPEND_PROOF_BYTES: usize = voleith::proof_bytes::<SpendRelation>(SPEND_WITNESS_BYTES);
 pub const SPEND_REQUEST_BYTES: usize = NF_BYTES + CREDIT_BYTES + COMMITMENT_BYTES + SPEND_PROOF_BYTES;
 pub const SPEND_RESPONSE_BYTES: usize = CREDIT_BYTES + N;
 const _: () = assert!(SPEND_PROOF_BYTES == 17319);
