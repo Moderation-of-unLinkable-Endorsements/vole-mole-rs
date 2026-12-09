@@ -37,7 +37,7 @@ fn bench_ihat(c: &mut Criterion) {
     let cd: ihat::ChallengeDigest = filled(0x70);
     let sk = ihat::SecretKey::new(&filled(0x60));
     let pk = sk.public_key();
-    let others: Vec<ihat::PublicKey> = (0..ihat::MAX_ANCHORS - 1).map(distinct_public_key).collect();
+    let others: Vec<ihat::PublicKey> = (0..63).map(distinct_public_key).collect();
     let anchor_set = |n: usize| ihat::AnchorSet::new(others[..n - 1].iter().chain([pk])).unwrap();
 
     let mut rng = UnwrapErr(SysRng);
@@ -57,7 +57,7 @@ fn bench_ihat(c: &mut Criterion) {
         )
     });
     let token = pending.finalize_issue(pk, &resp).unwrap();
-    for n in [1, 8, ihat::MAX_ANCHORS] {
+    for n in [1, 8, 64] {
         let anchors = anchor_set(n);
         let config = ihat::RedeemConfig::new(&anchors, ctx_iss, ctx_red, 1).unwrap();
         g.bench_with_input(BenchmarkId::new("RedeemRequest", n), &n, |b, _| {

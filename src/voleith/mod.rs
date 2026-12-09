@@ -74,11 +74,6 @@ pub const fn make_dst(protocol: &[u8; 4], version: u8, purpose: u8, index: u8) -
 pub trait Relation {
     /// The VOLEitH parameter set.
     type Params: ParamSet;
-    const WITNESS_BYTES: usize;
-    /// Length of the prefix of the witness given to VOLE generation (see [`vole_gen`]). The rest is
-    /// given to [`prove_commit`]. Defaults to the whole witness, as in FAEST, in which case
-    /// [`prove_commit`] gets an empty suffix.
-    const WITNESS_PREFIX_BYTES: usize = Self::WITNESS_BYTES;
     const DST: Dst;
 
     /// Whether to reuse the first 128 witness bits as the CRT VOLE gate label rows instead of
@@ -86,21 +81,72 @@ pub trait Relation {
     ///
     /// **Security requirement:** setting this to `true` ties the CRT gate label offset to
     /// `witness[0..16]` via the public witness correction `d = u ^ w`, letting a verifier test a
-    /// guess for `witness[0..16]` (and, with a correct guess, recover the CRT VOLE masks). Only
-    /// set this to `true` when `witness[0..16]` has 128 bits of uniform secret min-entropy unknown
-    /// to the verifier (and `WITNESS_BYTES >= 16`). Leaving this `false` (the default) is safe for
-    /// generic relations (such as PoMFRIT, where the witness does not begin with a 128-bit uniform
-    /// secret) and adds `(TAU - 1) * 16` bytes per proof (256 for `Em128f`, 160 for `Em128s`).
+    /// guess for `witness[0..16]` (and, with a correct guess, recover the CRT VOLE masks). Only set
+    /// this to `true` when `witness[0..16]` has 128 bits of uniform secret min-entropy unknown to
+    /// the verifier (and the witness is at least 16 bytes). Leaving this `false` (the default) is
+    /// safe for generic relations (such as PoMFRIT, where the witness does not begin with a 128-bit
+    /// uniform secret) and adds bytes to the proof.
     const REUSE_CRT_WITNESS: bool = false;
 
-    const LAYOUT: Layout = Layout::new::<Self::Params>(Self::WITNESS_BYTES, Self::REUSE_CRT_WITNESS);
+    /// Length of the witness.
+    fn witness_bytes(&self) -> usize;
+
+    /// Length of the prefix of the witness given to VOLE generation (see [`vole_gen`]). The rest is
+    /// given to [`prove_commit`]. Defaults to the whole witness, as in FAEST, in which case
+    /// [`prove_commit`] gets an empty suffix.
+    fn witness_prefix_bytes(&self) -> usize {
+        self.witness_bytes()
+    }
 
     fn hash_instance(&self, h: &mut Shake128);
     fn constraints<Q: Qs>(&self, qs: &mut Q, chal2: &[u8; QS_CHALLENGE_BYTES]);
 }
 
-pub const fn proof_bytes<R: Relation>() -> usize {
-    R::LAYOUT.proof_bytes
+/// The proof layout of the relation for a witness length.
+pub const fn layout<R: Relation + ?Sized>(witness_bytes: usize) -> Layout {
+    Layout::new::<R::Params>(witness_bytes, R::REUSE_CRT_WITNESS)
+}
+
+/// The length of a proof of the relation for a witness length.
+pub const fn proof_bytes<R: Relation + ?Sized>(witness_bytes: usize) -> usize {
+    layout::<R>(witness_bytes).proof_bytes
+}
+
+/// When the instance is bound to the proof: at VOLE generation, as in FAEST, or in the
+/// commit-and-prove step ("delayed instance binding"). See [`vole_gen`].
+pub enum Binding<'a, R> {
+    /// Bind the instance at VOLE generation.
+    Instance(&'a R),
+    /// Bind the instance in the commit-and-prove step. The instance may not be known yet, so VOLE
+    /// generation is given the length of the whole witness instead, which must match the
+    /// instance's [`Relation::witness_bytes`].
+    // Not yet used outside of tests (PoMFRIT needs it).
+    #[cfg_attr(not(test), allow(dead_code))]
+    Delayed { witness_bytes: usize },
+}
+
+impl<R> Clone for Binding<'_, R> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<R> Copy for Binding<'_, R> {}
+
+impl<'a, R: Relation> Binding<'a, R> {
+    fn instance(self) -> Option<&'a R> {
+        match self {
+            Binding::Instance(inst) => Some(inst),
+            Binding::Delayed { .. } => None,
+        }
+    }
+
+    fn witness_bytes(self) -> usize {
+        match self {
+            Binding::Instance(inst) => inst.witness_bytes(),
+            Binding::Delayed { witness_bytes } => witness_bytes,
+        }
+    }
 }
 
 fn hash_mu<R: Relation>(inst: Option<&R>) -> [u8; 32] {
@@ -156,6 +202,7 @@ fn grinding_ok<P: ParamSet>(delta: &[u8; 16]) -> bool {
 
 /// The prover's state between [`vole_gen`] and [`prove_commit`].
 pub struct PendingProof<R> {
+    layout: Layout,
     proof: Vec<u8>,
     pv: vole::ProverVole,
     /// The chal2 hash, up to the VOLE check.
@@ -169,29 +216,33 @@ pub struct PendingProof<R> {
 /// Prove knowledge of a witness for the instance.
 /// When using partial witness binding, `rho` must be fresh for every proof; see [`vole_gen`].
 pub fn prove<R: Relation>(inst: &R, witness: &[u8], rho: &ProveSeed) -> Vec<u8> {
-    let (prefix, suffix) = witness.split_at(R::WITNESS_PREFIX_BYTES);
-    let pending = vole_gen(Some(inst), prefix, rho, &[]);
+    let (prefix, suffix) = witness.split_at(inst.witness_prefix_bytes());
+    let pending = vole_gen(Binding::Instance(inst), prefix, rho, &[]);
     prove_commit(inst, suffix, pending, &[])
 }
 
-/// The VOLE generation step of proof generation. If the instance is given, then it's bound to the
-/// proof at this step, as in FAEST. Otherwise, it's bound in [`prove_commit`] ("delayed instance
-/// binding"). `witness_prefix` is the first [`Relation::WITNESS_PREFIX_BYTES`] of the witness. It's
-/// hashed into the prover's seed, and the prover is committed to it by the end of this step. The
-/// verifier must agree on `chal1_binder`.
+/// The VOLE generation step of proof generation. With [`Binding::Instance`], the instance is bound
+/// to the proof at this step, as in FAEST. With [`Binding::Delayed`], it's bound in
+/// [`prove_commit`]. `witness_prefix` is the first [`Relation::witness_prefix_bytes`] of the
+/// witness. It's hashed into the prover's seed, and the prover is committed to it by the end of
+/// this step. The verifier must agree on `chal1_binder`.
 ///
 /// When using partial witness binding, `rho` must be fresh for every call. Unlike in full-witness
 /// FAEST, the witness suffix is not hashed into the seed. Reusing `rho` with the same prefix and
 /// instance binding can reuse the VOLE mask, so the corrections reveal the XOR of the two suffixes.
 pub fn vole_gen<R: Relation>(
-    inst: Option<&R>,
+    binding: Binding<'_, R>,
     witness_prefix: &[u8],
     rho: &ProveSeed,
     chal1_binder: &[u8],
 ) -> PendingProof<R> {
-    const { assert!(0 < R::WITNESS_PREFIX_BYTES && R::WITNESS_PREFIX_BYTES <= R::WITNESS_BYTES) };
-    let p = R::LAYOUT;
-    assert_eq!(witness_prefix.len(), R::WITNESS_PREFIX_BYTES);
+    let inst = binding.instance();
+    let witness_bytes = binding.witness_bytes();
+    assert!(!witness_prefix.is_empty() && witness_prefix.len() <= witness_bytes);
+    if let Some(inst) = inst {
+        assert_eq!(witness_prefix.len(), inst.witness_prefix_bytes());
+    }
+    let p = layout::<R>(witness_bytes);
     let mut proof = vec![0u8; p.proof_bytes];
 
     let mu = hash_mu(inst);
@@ -227,7 +278,7 @@ pub fn vole_gen<R: Relation>(
 
     let mut witness = Vec::with_capacity(p.witness_bytes);
     witness.extend_from_slice(witness_prefix);
-    PendingProof { proof, pv, h2, delayed_instance: inst.is_none(), witness, _relation: PhantomData }
+    PendingProof { layout: p, proof, pv, h2, delayed_instance: inst.is_none(), witness, _relation: PhantomData }
 }
 
 /// The commit-and-prove step of proof generation. Returns the proof. `witness_suffix` is the rest
@@ -239,14 +290,16 @@ pub fn prove_commit<R: Relation>(
     pending: PendingProof<R>,
     chal2_binder: &[u8],
 ) -> Vec<u8> {
-    let p = R::LAYOUT;
-    let PendingProof { mut proof, pv, h2, delayed_instance, mut witness, .. } = pending;
-    assert_eq!(witness.len() + witness_suffix.len(), p.witness_bytes);
+    let PendingProof { layout: p, mut proof, pv, h2, delayed_instance, mut witness, .. } = pending;
+    let prefix_bytes = witness.len();
+    assert_eq!(p.witness_bytes, inst.witness_bytes());
+    assert_eq!(prefix_bytes, inst.witness_prefix_bytes());
+    assert_eq!(prefix_bytes + witness_suffix.len(), p.witness_bytes);
     witness.extend_from_slice(witness_suffix);
 
     let u = pv.u_bytes();
     let corr = &mut proof[p.off_correction..p.off_correction + p.witness_bytes];
-    for i in R::WITNESS_PREFIX_BYTES..p.witness_bytes {
+    for i in prefix_bytes..p.witness_bytes {
         corr[i] = u[i] ^ witness[i];
     }
     let chal2 = finish_chal2(h2, inst, delayed_instance, chal2_binder, corr);
@@ -290,6 +343,7 @@ pub fn prove_commit<R: Relation>(
 /// The verifier's state between [`vole_reconstruct`] and [`verify_commit`], borrowing the proof
 /// that was used to reconstruct the VOLE keys.
 pub struct PendingVerification<'a, R> {
+    layout: Layout,
     proof: &'a [u8],
     vv: vole::VerifierVole,
     chal1: [u8; VOLE_CHECK_CHALLENGE_BYTES],
@@ -299,18 +353,19 @@ pub struct PendingVerification<'a, R> {
 
 /// Verify a proof for the instance.
 pub fn verify<R: Relation>(inst: &R, proof: &[u8]) -> bool {
-    vole_reconstruct(proof, Some(inst), &[]).is_some_and(|pending| verify_commit(inst, pending, &[]))
+    vole_reconstruct(proof, Binding::Instance(inst), &[]).is_some_and(|pending| verify_commit(inst, pending, &[]))
 }
 
 /// Reconstruct the verifier's VOLE keys from the proof, the counterpart of [`vole_gen`]. The
-/// instance must be given if and only if the prover gave it to [`vole_gen`]. Returns `None` if the
-/// proof is invalid.
+/// binding must be the same kind as the prover's: [`Binding::Instance`] if and only if the prover
+/// bound the instance in [`vole_gen`]. Returns `None` if the proof is invalid.
 pub fn vole_reconstruct<'a, R: Relation>(
     proof: &'a [u8],
-    inst: Option<&R>,
+    binding: Binding<'_, R>,
     chal1_binder: &[u8],
 ) -> Option<PendingVerification<'a, R>> {
-    let p = R::LAYOUT;
+    let inst = binding.instance();
+    let p = layout::<R>(binding.witness_bytes());
     if proof.len() != p.proof_bytes {
         return None;
     }
@@ -323,13 +378,15 @@ pub fn vole_reconstruct<'a, R: Relation>(
     let iv = hash_iv(&proof[p.off_iv_pre..p.off_iv_pre + 16], &mu);
     let (vv, check) = vole::reconstruct::<R::Params>(&p, iv, proof)?;
     let chal1 = hash_chal1(&p, &mu, &check, proof, chal1_binder);
-    Some(PendingVerification { proof, vv, chal1, delayed_instance: inst.is_none(), _relation: PhantomData })
+    Some(PendingVerification { layout: p, proof, vv, chal1, delayed_instance: inst.is_none(), _relation: PhantomData })
 }
 
 /// Finish verifying the proof for the instance, the counterpart of [`prove_commit`].
 pub fn verify_commit<R: Relation>(inst: &R, pending: PendingVerification<'_, R>, chal2_binder: &[u8]) -> bool {
-    let p = R::LAYOUT;
-    let PendingVerification { proof, mut vv, chal1, delayed_instance, .. } = pending;
+    let PendingVerification { layout: p, proof, mut vv, chal1, delayed_instance, .. } = pending;
+    if inst.witness_bytes() != p.witness_bytes {
+        return false;
+    }
 
     let mut h2 = Shake128::new();
     h2.update(&chal1);
@@ -370,14 +427,16 @@ mod tests {
     struct Toy<P, const W: usize, const REUSE: bool>(u8, PhantomData<P>);
     impl<P: ParamSet, const W: usize, const REUSE: bool> Relation for Toy<P, W, REUSE> {
         type Params = P;
-        const WITNESS_BYTES: usize = W;
         const DST: Dst = *b"toy\0\0\0\0";
         const REUSE_CRT_WITNESS: bool = REUSE;
+        fn witness_bytes(&self) -> usize {
+            W
+        }
         fn hash_instance(&self, h: &mut Shake128) {
             h.update_byte(self.0);
         }
         fn constraints<Q: Qs>(&self, qs: &mut Q, _chal2: &[u8; QS_CHALLENGE_BYTES]) {
-            for i in 0..8 * Self::WITNESS_BYTES {
+            for i in 0..8 * W {
                 let b = qs.witness_bit(i);
                 qs.add_bit_constraint(&b);
             }
@@ -388,7 +447,7 @@ mod tests {
             let x = qs.val_add(&ab, &c);
             let x9 = qs.val_lift::<2, 9>(&x);
             qs.add_constraint(&x9);
-            let bit = qs.witness_bit(if 8 * Self::WITNESS_BYTES > 17 { 17 } else { 0 });
+            let bit = qs.witness_bit(if 8 * W > 17 { 17 } else { 0 });
             let y = qs.bit_val_mul::<1, 2, 3>(&bit, &x);
             qs.add_constraint(&y);
         }
@@ -399,8 +458,10 @@ mod tests {
     struct Toy1<P>(u8, PhantomData<P>);
     impl<P: ParamSet> Relation for Toy1<P> {
         type Params = P;
-        const WITNESS_BYTES: usize = 1;
         const DST: Dst = *b"toy1\0\0\0";
+        fn witness_bytes(&self) -> usize {
+            1
+        }
         fn hash_instance(&self, h: &mut Shake128) {
             h.update_byte(self.0);
         }
@@ -433,7 +494,7 @@ mod tests {
         let w: Vec<u8> = (0..W).map(|i| (i as u8).wrapping_mul(37) ^ 0x5a).collect();
         let inst = Toy::<P, W, REUSE>(gf256_mul(w[0], w[1]), PhantomData);
         let proof = prove(&inst, &w, &[7; 16]);
-        let l = Toy::<P, W, REUSE>::LAYOUT;
+        let l = layout::<Toy<P, W, REUSE>>(W);
         assert_eq!(proof.len(), l.proof_bytes);
         assert!(verify(&inst, &proof));
         assert!(!verify(&Toy::<P, W, REUSE>(inst.0 ^ 1, PhantomData), &proof));
@@ -496,8 +557,8 @@ mod tests {
         const {
             assert!(!Toy1::<Em128f>::REUSE_CRT_WITNESS);
             assert!(!Toy1::<Em128s>::REUSE_CRT_WITNESS);
-            assert!(Toy1::<Em128f>::LAYOUT.label_row_offset == 8);
-            assert!(Toy1::<Em128s>::LAYOUT.label_row_offset == 8);
+            assert!(layout::<Toy1<Em128f>>(1).label_row_offset == 8);
+            assert!(layout::<Toy1<Em128s>>(1).label_row_offset == 8);
         }
 
         let w = [0x5au8];
@@ -523,25 +584,31 @@ mod tests {
         // Separate label rows add (TAU - 1) * 16 bytes: 256 for Em128f, 160 for Em128s.
         assert_eq!(Layout::new::<Em128f>(847, false).proof_bytes, 17319 + 256);
         assert_eq!(Layout::new::<Em128s>(847, false).proof_bytes, 12013 + 160);
-        assert_eq!(proof_bytes::<Toy<Em128f, 32, false>>() - proof_bytes::<Toy<Em128f, 32, true>>(), 256);
-        assert_eq!(proof_bytes::<Toy<Em128s, 32, false>>() - proof_bytes::<Toy<Em128s, 32, true>>(), 160);
+        assert_eq!(proof_bytes::<Toy<Em128f, 32, false>>(32) - proof_bytes::<Toy<Em128f, 32, true>>(32), 256);
+        assert_eq!(proof_bytes::<Toy<Em128s, 32, false>>(32) - proof_bytes::<Toy<Em128s, 32, true>>(32), 160);
     }
 
     /// Toy relation for voleith test vectors: knowledge of w with w[2k] * w[2k + 1] = x[k] in
     /// GF(2^8) for each k, and all bits being bits. The products are checked as a random linear
     /// combination with coefficients derived from chal2.
+    const KAT_WITNESS_BYTES: usize = 32;
+
     struct KatToy<P, const PREFIX: usize, const REUSE: bool = true>([u8; 16], PhantomData<P>);
     impl<P: ParamSet, const PREFIX: usize, const REUSE: bool> Relation for KatToy<P, PREFIX, REUSE> {
         type Params = P;
-        const WITNESS_BYTES: usize = 32;
-        const WITNESS_PREFIX_BYTES: usize = PREFIX;
         const DST: Dst = *b"voletoy";
         const REUSE_CRT_WITNESS: bool = REUSE;
+        fn witness_bytes(&self) -> usize {
+            KAT_WITNESS_BYTES
+        }
+        fn witness_prefix_bytes(&self) -> usize {
+            PREFIX
+        }
         fn hash_instance(&self, h: &mut Shake128) {
             h.update(&self.0);
         }
         fn constraints<Q: Qs>(&self, qs: &mut Q, chal2: &[u8; QS_CHALLENGE_BYTES]) {
-            for i in 0..8 * Self::WITNESS_BYTES {
+            for i in 0..8 * KAT_WITNESS_BYTES {
                 let b = qs.witness_bit(i);
                 qs.add_bit_constraint(&b);
             }
@@ -604,7 +671,9 @@ mod tests {
         rho: &ProveSeed,
     ) -> Vec<u8> {
         let inst = KatToy::<P, PREFIX, REUSE>(x, PhantomData);
-        let bound = |delayed: bool| if delayed { None } else { Some(&inst) };
+        let bound = |delayed: bool| {
+            if delayed { Binding::Delayed { witness_bytes: KAT_WITNESS_BYTES } } else { Binding::Instance(&inst) }
+        };
         let pending = vole_gen(bound(c.delayed_instance), &w[..PREFIX], rho, c.chal1_binder);
         let proof = prove_commit(&inst, &w[PREFIX..], pending, c.chal2_binder);
 
@@ -674,7 +743,7 @@ mod tests {
     #[test]
     fn voleith_kat_is_generated() {
         crate::kat::check_or_regenerate("voleith_kat.json", &generate_kat(), &|key, case| {
-            let witness_bytes = KatToy::<Em128f, 32>::WITNESS_BYTES;
+            let witness_bytes = KAT_WITNESS_BYTES;
             let reuse_crt_witness = case.get("reuse_crt_witness")?.as_bool()?;
             match (key, case.get("params")?.as_str()?) {
                 ("proof", "Em128f") => Some((0, Layout::new::<Em128f>(witness_bytes, reuse_crt_witness))),
@@ -686,9 +755,9 @@ mod tests {
 
     /// The part of the proof written by VOLE generation.
     fn vole_gen_output<R: Relation>(pending: &PendingProof<R>) -> Vec<u8> {
-        let p = R::LAYOUT;
+        let p = pending.layout;
         let proof = &pending.proof;
-        [&proof[..p.off_correction + R::WITNESS_PREFIX_BYTES], &proof[p.off_iv_pre..p.off_iv_pre + 16]].concat()
+        [&proof[..p.off_correction + pending.witness.len()], &proof[p.off_iv_pre..p.off_iv_pre + 16]].concat()
     }
 
     #[test]
@@ -696,27 +765,31 @@ mod tests {
         type R = KatToy<Em128f, 16>;
         let w: Vec<u8> = (0..32u8).collect();
         let x = |b| KatToy::<Em128f, 16>([b; 16], PhantomData);
-        let gen_out = |inst: Option<&R>, w: &[u8], b1: &[u8]| vole_gen_output(&vole_gen(inst, &w[..16], &[1; 16], b1));
-        let base = gen_out(None, &w, b"");
+        const DELAYED: Binding<'_, R> = Binding::Delayed { witness_bytes: 32 };
+        let gen_out =
+            |binding: Binding<R>, w: &[u8], b1: &[u8]| vole_gen_output(&vole_gen(binding, &w[..16], &[1; 16], b1));
+        let base = gen_out(DELAYED, &w, b"");
         // With delayed instance binding, VOLE generation is independent of the instance, ...
-        assert_eq!(base, vole_gen_output(&vole_gen::<R>(None, &w[..16], &[1; 16], b"")));
+        assert_eq!(base, vole_gen_output(&vole_gen(DELAYED, &w[..16], &[1; 16], b"")));
         // ... but not otherwise.
-        assert_ne!(gen_out(Some(&x(0)), &w, b""), gen_out(Some(&x(1)), &w, b""));
-        assert_ne!(base, gen_out(Some(&x(0)), &w, b""));
+        assert_ne!(gen_out(Binding::Instance(&x(0)), &w, b""), gen_out(Binding::Instance(&x(1)), &w, b""));
+        assert_ne!(base, gen_out(Binding::Instance(&x(0)), &w, b""));
         // It depends on the witness prefix and chal1_binder, but not on the rest of the witness.
         let mut w2 = w.clone();
         w2[0] ^= 1;
-        assert_ne!(base, gen_out(None, &w2, b""));
-        assert_ne!(base, gen_out(None, &w, b"binder"));
+        assert_ne!(base, gen_out(DELAYED, &w2, b""));
+        assert_ne!(base, gen_out(DELAYED, &w, b"binder"));
         let mut w3 = w.clone();
         w3[16] ^= 1;
-        assert_eq!(base, gen_out(None, &w3, b""));
+        assert_eq!(base, gen_out(DELAYED, &w3, b""));
         // Commit-and-prove leaves the output of VOLE generation as it is.
         let inst = KatToy::<Em128f, 16>(core::array::from_fn(|k| gf256_mul(w[2 * k], w[2 * k + 1])), PhantomData);
-        let pending = vole_gen(None, &w[..16], &[1; 16], b"");
+        let pending = vole_gen(DELAYED, &w[..16], &[1; 16], b"");
         let proof = prove_commit(&inst, &w[16..], pending, b"binder");
-        assert!(vole_reconstruct(&proof, None, b"").is_some_and(|v| verify_commit(&inst, v, b"binder")));
-        let p = R::LAYOUT;
+        assert!(vole_reconstruct(&proof, DELAYED, b"").is_some_and(|v| verify_commit(&inst, v, b"binder")));
+        // The witness length must match the proof.
+        assert!(vole_reconstruct::<R>(&proof, Binding::Delayed { witness_bytes: 33 }, b"").is_none());
+        let p = layout::<R>(32);
         assert_eq!(base, [&proof[..p.off_correction + 16], &proof[p.off_iv_pre..p.off_iv_pre + 16]].concat());
     }
 
@@ -729,23 +802,58 @@ mod tests {
             let x: [u8; 16] = core::array::from_fn(|k| gf256_mul(w[2 * k], w[2 * k + 1]));
             let inst = KatToy::<P, PREFIX, false>(x, PhantomData);
             let rho = [0x42; 16];
-            let pending = vole_gen(None, &w[..PREFIX], &rho, b"chal1");
+            let delayed = Binding::Delayed { witness_bytes: 32 };
+            let pending = vole_gen(delayed, &w[..PREFIX], &rho, b"chal1");
             let proof = prove_commit(&inst, &w[PREFIX..], pending, b"chal2");
-            assert!(vole_reconstruct(&proof, None, b"chal1").is_some_and(|v| verify_commit(&inst, v, b"chal2")));
+            assert!(vole_reconstruct(&proof, delayed, b"chal1").is_some_and(|v| verify_commit(&inst, v, b"chal2")));
             assert!(
-                !vole_reconstruct(&proof, Some(&inst), b"chal1").is_some_and(|v| verify_commit(&inst, v, b"chal2"))
+                !vole_reconstruct(&proof, Binding::Instance(&inst), b"chal1")
+                    .is_some_and(|v| verify_commit(&inst, v, b"chal2"))
             );
-            assert!(!vole_reconstruct(&proof, None, b"wrong").is_some_and(|v| verify_commit(&inst, v, b"chal2")));
-            assert!(!vole_reconstruct(&proof, None, b"chal1").is_some_and(|v| verify_commit(&inst, v, b"wrong")));
+            assert!(!vole_reconstruct(&proof, delayed, b"wrong").is_some_and(|v| verify_commit(&inst, v, b"chal2")));
+            assert!(!vole_reconstruct(&proof, delayed, b"chal1").is_some_and(|v| verify_commit(&inst, v, b"wrong")));
             // Tampering inside the separate label-row portion of the inter-tree corrections fails.
-            let p = R::<P, PREFIX>::LAYOUT;
+            let p = layout::<R<P, PREFIX>>(32);
             let mut bad = proof.clone();
             bad[p.off_corrections + p.witness_bytes] ^= 1;
-            assert!(!vole_reconstruct(&bad, None, b"chal1").is_some_and(|v| verify_commit(&inst, v, b"chal2")));
+            assert!(!vole_reconstruct(&bad, delayed, b"chal1").is_some_and(|v| verify_commit(&inst, v, b"chal2")));
         }
         check::<Em128f, 8>();
         check::<Em128f, 16>();
         check::<Em128s, 8>();
         check::<Em128s, 16>();
+    }
+
+    /// Relation with an instance-dependent witness length: knowledge of a witness of `self.0`
+    /// bytes, all of whose bits are bits.
+    struct VarLen(usize);
+    impl Relation for VarLen {
+        type Params = Em128f;
+        const DST: Dst = *b"varlen\0";
+        fn witness_bytes(&self) -> usize {
+            self.0
+        }
+        fn hash_instance(&self, h: &mut Shake128) {
+            h.update(&(self.0 as u64).to_le_bytes());
+        }
+        fn constraints<Q: Qs>(&self, qs: &mut Q, _chal2: &[u8; QS_CHALLENGE_BYTES]) {
+            for i in 0..8 * self.0 {
+                let b = qs.witness_bit(i);
+                qs.add_bit_constraint(&b);
+            }
+        }
+    }
+
+    #[test]
+    fn verify_commit_rejects_witness_length_mismatch() {
+        let w = [0x5a; 32];
+        let delayed = Binding::Delayed { witness_bytes: 32 };
+        let proof = prove_commit(&VarLen(32), &[], vole_gen(delayed, &w, &[3; 16], b""), b"");
+        assert!(vole_reconstruct(&proof, delayed, b"").is_some_and(|v| verify_commit(&VarLen(32), v, b"")));
+        // The proof reconstructs for the delayed witness length, but the instance's differs.
+        for n in [31, 33] {
+            let v = vole_reconstruct(&proof, delayed, b"").expect("reconstructs");
+            assert!(!verify_commit(&VarLen(n), v, b""), "witness_bytes {n}");
+        }
     }
 }

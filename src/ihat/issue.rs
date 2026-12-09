@@ -30,11 +30,14 @@ pub(super) struct IssueRelation {
 
 impl Relation for IssueRelation {
     type Params = VoleithParams;
-    const WITNESS_BYTES: usize = ISSUE_WITNESS_BYTES;
     const DST: Dst = ISSUE_PROOF_DST;
     // The witness starts with the 16-byte uniform commitment opening `r` that is never revealed
     // and is thus safe to reuse for this purpose.
     const REUSE_CRT_WITNESS: bool = true;
+
+    fn witness_bytes(&self) -> usize {
+        ISSUE_WITNESS_BYTES
+    }
 
     fn hash_instance(&self, h: &mut Shake128) {
         h.update(&self.t).update(&self.ctx_iss);
@@ -57,7 +60,7 @@ pub(super) fn encode_issue_witness(nf_key: &NfKey, ctx_iss: &Context, r: &Openin
     w
 }
 
-pub const ISSUE_PROOF_BYTES: usize = voleith::proof_bytes::<IssueRelation>();
+pub const ISSUE_PROOF_BYTES: usize = voleith::proof_bytes::<IssueRelation>(ISSUE_WITNESS_BYTES);
 pub const ISSUE_REQUEST_BYTES: usize = M + ISSUE_PROOF_BYTES;
 const _: () = assert!(ISSUE_PROOF_BYTES == 6864);
 

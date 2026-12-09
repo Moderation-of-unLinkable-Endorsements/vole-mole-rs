@@ -23,8 +23,15 @@ const REDEEM_WIT_OFF_S: usize = REDEEM_WIT_OFF_SHOW_INDEX + SHOW_INDEX_BYTES;
 const REDEEM_WIT_OFF_COM_STATES: usize = REDEEM_WIT_OFF_S + N;
 const REDEEM_WIT_OFF_DERIVE_STATES: usize = REDEEM_WIT_OFF_COM_STATES + COMMITTED_STATES_BYTES;
 const REDEEM_WIT_OFF_B: usize = REDEEM_WIT_OFF_DERIVE_STATES + COMMITTED_STATES_BYTES;
-pub(super) const REDEEM_WIT_OFF_EQ: usize = REDEEM_WIT_OFF_B + SELECTOR_BYTES;
-pub(super) const REDEEM_WITNESS_BYTES: usize = REDEEM_WIT_OFF_EQ + 1;
+/// Offset of the show index range equality byte in the redemption witness for an Anchor Set of
+/// `num_anchors` Anchors.
+pub(super) const fn redeem_wit_off_eq(num_anchors: usize) -> usize {
+    REDEEM_WIT_OFF_B + selector_bytes(num_anchors)
+}
+/// Length of the redemption witness for an Anchor Set of `num_anchors` Anchors.
+pub(super) const fn redeem_witness_bytes(num_anchors: usize) -> usize {
+    redeem_wit_off_eq(num_anchors) + 1
+}
 const REDEEM_COM_TO_WIT: InputMap =
     input_map(&[(COM_OFF_R, REDEEM_WIT_OFF_R, R_BYTES), (COM_OFF_NF_KEY, REDEEM_WIT_OFF_NF_KEY, NF_KEY_BYTES)]);
 const REDEEM_DERIVE_TO_WIT: InputMap = input_map(&[
@@ -91,11 +98,14 @@ pub(super) struct RedeemRelation<'a>(pub(super) RedeemInstance<'a>);
 
 impl Relation for RedeemRelation<'_> {
     type Params = VoleithParams;
-    const WITNESS_BYTES: usize = REDEEM_WITNESS_BYTES;
     const DST: Dst = REDEEM_PROOF_DST;
     // The witness starts with the 16-byte uniform commitment opening `r` that is never revealed
     // and is thus safe to reuse for this purpose.
     const REUSE_CRT_WITNESS: bool = true;
+
+    fn witness_bytes(&self) -> usize {
+        redeem_witness_bytes(self.0.anchors.len())
+    }
 
     fn hash_instance(&self, h: &mut Shake128) {
         self.0.hash(h);
@@ -105,7 +115,7 @@ impl Relation for RedeemRelation<'_> {
         let x = &self.0;
         add_bit_constraints(q, 8 * REDEEM_WIT_OFF_B);
         let b = add_selector_constraints(q, x.anchors.len(), REDEEM_WIT_OFF_B);
-        add_range_constraints(q, REDEEM_WIT_OFF_SHOW_INDEX, REDEEM_WIT_OFF_EQ, x.max_shows);
+        add_range_constraints(q, REDEEM_WIT_OFF_SHOW_INDEX, redeem_wit_off_eq(x.anchors.len()), x.max_shows);
         let com_public = com_state(&[0; NF_KEY_BYTES], &x.ctx_iss, &[0; R_BYTES]);
         let com_in = qs_input(q, &com_public, &REDEEM_COM_TO_WIT);
         let com_out = qs_keccak(q, &com_in, REDEEM_WIT_OFF_COM_STATES, 8 * M);
@@ -117,6 +127,8 @@ impl Relation for RedeemRelation<'_> {
     }
 }
 
+/// Encode the redemption witness for the token issued by Anchor `i` of an Anchor Set of
+/// `num_anchors` Anchors.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn encode_redeem_witness(
     nf_key: &NfKey,
@@ -125,10 +137,11 @@ pub(super) fn encode_redeem_witness(
     r: &Opening,
     s: &Preimage,
     i: usize,
+    num_anchors: usize,
     show_index: ShowIndex,
     max_shows: ShowCount,
 ) -> Vec<u8> {
-    let mut w = vec![0u8; REDEEM_WITNESS_BYTES];
+    let mut w = vec![0u8; redeem_witness_bytes(num_anchors)];
     w[REDEEM_WIT_OFF_R..][..R_BYTES].copy_from_slice(r);
     w[REDEEM_WIT_OFF_NF_KEY..][..NF_KEY_BYTES].copy_from_slice(nf_key);
     w[REDEEM_WIT_OFF_SHOW_INDEX..][..SHOW_INDEX_BYTES].copy_from_slice(&show_index.to_le_bytes());
@@ -138,14 +151,22 @@ pub(super) fn encode_redeem_witness(
         &mut w[REDEEM_WIT_OFF_DERIVE_STATES..],
         derive_state(nf_key, ctx_red, show_index),
     );
-    encode_selector(&mut w[REDEEM_WIT_OFF_B..], i);
-    w[REDEEM_WIT_OFF_EQ] = ((show_index >> 8) as u8).ct_eq(&((max_shows >> 8) as u8)).unwrap_u8();
+    encode_selector(&mut w[REDEEM_WIT_OFF_B..], num_anchors, i);
+    w[redeem_wit_off_eq(num_anchors)] = ((show_index >> 8) as u8).ct_eq(&((max_shows >> 8) as u8)).unwrap_u8();
     w
 }
 
-pub const REDEEM_PROOF_BYTES: usize = voleith::proof_bytes::<RedeemRelation>();
-pub const REDEEM_REQUEST_BYTES: usize = NF_BYTES + REDEEM_PROOF_BYTES;
-const _: () = assert!(REDEEM_PROOF_BYTES == 12474);
+/// Length of a redemption proof for an Anchor Set of `num_anchors` Anchors.
+pub const fn redeem_proof_bytes(num_anchors: usize) -> usize {
+    voleith::proof_bytes::<RedeemRelation>(redeem_witness_bytes(num_anchors))
+}
+
+/// Length of a redemption request for an Anchor Set of `num_anchors` Anchors.
+pub const fn redeem_request_bytes(num_anchors: usize) -> usize {
+    NF_BYTES + redeem_proof_bytes(num_anchors)
+}
+
+const _: () = assert!(redeem_proof_bytes(64) == 12474);
 
 impl Token {
     /// Generate a redemption request for `config` and `show_index`. `challenge_digest` binds the
@@ -191,6 +212,7 @@ impl Token {
             &self.r,
             &self.s,
             i,
+            config.anchors.len(),
             show_index,
             config.max_shows,
         );
@@ -203,7 +225,7 @@ impl Token {
             max_shows: config.max_shows,
         });
         let proof = voleith::prove(&rel, &w, &expand_redeem_seed(&REDEEM_SEED_DST, seed));
-        let mut req = Vec::with_capacity(REDEEM_REQUEST_BYTES);
+        let mut req = Vec::with_capacity(redeem_request_bytes(config.anchors.len()));
         req.extend_from_slice(&nf);
         req.extend_from_slice(&proof);
         Ok(req)
@@ -220,9 +242,10 @@ impl Token {
 /// [`finalize_redeem`] succeeds. Writing before verification lets unauthenticated requests DoS the
 /// double-spend store or poison valid nullifiers.
 ///
-/// Returns [`Error::InvalidRequest`] if `request.len() != REDEEM_REQUEST_BYTES`.
-pub fn parse_unverified_redeem_request(request: &[u8]) -> Result<Nullifier, Error> {
-    if request.len() != REDEEM_REQUEST_BYTES {
+/// Returns [`Error::InvalidRequest`] if
+/// `request.len() != redeem_request_bytes(config.anchors().len())`.
+pub fn parse_unverified_redeem_request(config: &RedeemConfig, request: &[u8]) -> Result<Nullifier, Error> {
+    if request.len() != redeem_request_bytes(config.anchors.len()) {
         return Err(Error::InvalidRequest);
     }
     Ok(request[..NF_BYTES].try_into().unwrap())
@@ -252,7 +275,7 @@ pub fn finalize_redeem(
     request: &[u8],
     challenge_digest: &ChallengeDigest,
 ) -> Result<Nullifier, Error> {
-    let nf = parse_unverified_redeem_request(request)?;
+    let nf = parse_unverified_redeem_request(config, request)?;
     let rel = RedeemRelation(RedeemInstance {
         anchors: &config.anchors.keys,
         nf,

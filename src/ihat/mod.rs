@@ -81,7 +81,7 @@
 //! let request0 = token.redeem_request(&config, &challenge_digest, 0, &mut rng).unwrap();
 //! // Moderator: Check the unverified nullifier before verifying the proof, then accept a valid
 //! // token and record its nullifier.
-//! let nf0 = ihat::parse_unverified_redeem_request(&request0).expect("valid request length");
+//! let nf0 = ihat::parse_unverified_redeem_request(&config, &request0).expect("valid request length");
 //! assert!(!redeemed.contains(&nf0));
 //! let nf0 = ihat::finalize_redeem(&config, &request0, &challenge_digest).expect("valid request");
 //! assert!(redeemed.insert(nf0));
@@ -92,7 +92,7 @@
 //! assert!(redeemed.insert(nf1));
 //!
 //! // A replayed request has the same nullifier, so the Moderator rejects it before verifying.
-//! let nf = ihat::parse_unverified_redeem_request(&request0).unwrap();
+//! let nf = ihat::parse_unverified_redeem_request(&config, &request0).unwrap();
 //! assert!(redeemed.contains(&nf));
 //! ```
 
@@ -100,7 +100,7 @@ mod issue;
 mod redeem;
 
 pub use issue::{ISSUE_PROOF_BYTES, ISSUE_REQUEST_BYTES, issue_request, issue_response};
-pub use redeem::{REDEEM_PROOF_BYTES, REDEEM_REQUEST_BYTES, finalize_redeem, parse_unverified_redeem_request};
+pub use redeem::{finalize_redeem, parse_unverified_redeem_request, redeem_proof_bytes, redeem_request_bytes};
 
 use crate::circuit::keccak800::{
     self, COMMITTED_STATES_BYTES, InputMap, OUTPUT_DEGREE, State, input_map, qs_byte, qs_input, qs_keccak,
@@ -124,7 +124,6 @@ type VoleithParams = voleith::Em128f;
 crate::keypair::define_keypair!("Anchor");
 
 pub const VERSION: u8 = 1;
-pub const MAX_ANCHORS: usize = 64;
 pub type ShowCount = u16;
 pub type ShowIndex = u16;
 const SHOW_INDEX_BYTES: usize = 2;
@@ -234,27 +233,35 @@ fn derive(nf_key: &NfKey, ctx_red: &Context, show_index: ShowIndex) -> Nullifier
 
 // Shared constraints.
 
-const SELECTOR_BYTES: usize = MAX_ANCHORS / 8;
+/// Length of the one-hot selector of the issuing Anchor among `num_anchors`. The bits at and beyond
+/// `num_anchors` in the last byte are constrained to be zero.
+const fn selector_bytes(num_anchors: usize) -> usize {
+    num_anchors.div_ceil(8)
+}
 
-fn encode_selector(b: &mut [u8], i: usize) {
-    for u in 0..MAX_ANCHORS {
+fn encode_selector(b: &mut [u8], num_anchors: usize, i: usize) {
+    for u in 0..num_anchors {
         let eq = (u as u64).ct_eq(&(i as u64));
         b[u / 8] |= u8::conditional_select(&0, &(1 << (u % 8)), eq);
     }
 }
 
-fn add_selector_constraints<Q: Qs>(q: &mut Q, n: usize, wit_off_b: usize) -> Vec<Q::Bit<1>> {
-    let b: Vec<Q::Bit<1>> = (0..MAX_ANCHORS).map(|u| q.witness_bit(8 * wit_off_b + u)).collect();
+/// Constrain the selector of the issuing Anchor among `num_anchors > 0` to be one-hot. Returns the
+/// first `num_anchors` selector bits.
+fn add_selector_constraints<Q: Qs>(q: &mut Q, num_anchors: usize, wit_off_b: usize) -> Vec<Q::Bit<1>> {
+    let mut b: Vec<Q::Bit<1>> =
+        (0..8 * selector_bytes(num_anchors)).map(|u| q.witness_bit(8 * wit_off_b + u)).collect();
     for (u, bu) in b.iter().enumerate() {
-        if u < n {
+        if u < num_anchors {
             q.add_bit_constraint(bu);
         } else {
             let v = q.bit_to_val(bu);
             q.add_constraint::<1>(&v);
         }
     }
+    b.truncate(num_anchors);
     let mut pre = b[0];
-    for u in 0..MAX_ANCHORS - 1 {
+    for u in 0..num_anchors - 1 {
         let p = q.bit_mul::<1, 1, 2>(&pre, &b[u + 1]);
         let v = q.bit_to_val(&p);
         q.add_constraint::<2>(&v);
@@ -304,7 +311,6 @@ struct RedeemInstance<'a> {
 
 impl RedeemInstance<'_> {
     fn hash(&self, h: &mut Shake128) {
-        h.update(&(MAX_ANCHORS as u32).to_le_bytes());
         h.update(&(self.anchors.len() as u32).to_le_bytes());
         for pk in self.anchors {
             h.update(pk.digest());
@@ -331,11 +337,13 @@ fn expand_redeem_seed(dst: &[u8], seed: &Seed) -> ProveSeed {
     rho
 }
 
-/// An ordered set of distinct Anchor (issuer) public keys, with at least one and at most
-/// [`MAX_ANCHORS`] keys.
+/// A non-empty, ordered set of distinct Anchor (issuer) public keys.
 ///
 /// Order is significant: the keys are hashed in order into the redemption proof transcript, so the
 /// Client and Moderator must construct their [`AnchorSet`] with keys in the exact same order.
+///
+/// The redemption proof, and so its size, depends on the number of Anchors in the set (see
+/// [`redeem_proof_bytes`]).
 #[derive(Clone)]
 pub struct AnchorSet<'a> {
     keys: Vec<&'a uov::PublicKey>,
@@ -347,21 +355,17 @@ impl<'a> AnchorSet<'a> {
     /// Order is preserved and bound into redemption proofs; the Client and Moderator must pass the
     /// keys in the exact same order.
     ///
-    /// Returns [`Error::InvalidAnchorSet`] if `keys` is empty, has more than [`MAX_ANCHORS`] keys,
-    /// or has a repeated key.
+    /// Returns [`Error::InvalidAnchorSet`] if `keys` is empty, has more than `u32::MAX` keys, or
+    /// has a repeated key.
     pub fn new(keys: impl IntoIterator<Item = &'a PublicKey>) -> Result<Self, Error> {
-        // Bound allocation while still taking one extra element so `keys.len() > MAX_ANCHORS`
-        // below rejects over-limit iterators instead of silently truncating them.
-        let keys: Vec<_> = keys.into_iter().take(MAX_ANCHORS + 1).map(PublicKey::uov).collect();
-        if keys.is_empty() || keys.len() > MAX_ANCHORS {
+        let keys: Vec<_> = keys.into_iter().map(PublicKey::uov).collect();
+        if keys.is_empty() || u32::try_from(keys.len()).is_err() {
             return Err(Error::InvalidAnchorSet);
         }
-        for u in 0..keys.len() {
-            for v in u + 1..keys.len() {
-                if keys[u].digest() == keys[v].digest() {
-                    return Err(Error::InvalidAnchorSet);
-                }
-            }
+        let mut digests: Vec<_> = keys.iter().map(|pk| pk.digest()).collect();
+        digests.sort_unstable();
+        if digests.windows(2).any(|d| d[0] == d[1]) {
+            return Err(Error::InvalidAnchorSet);
         }
         Ok(AnchorSet { keys })
     }
