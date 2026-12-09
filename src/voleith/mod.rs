@@ -36,7 +36,7 @@
 //! 5. Separate CRT label rows: By default, CRT VOLE masks take their 128 gate label rows from
 //!    separate corrected VOLE rows after the witness rather than reusing the first 128 witness
 //!    bits. This adds `(TAU - 1) * 16` bytes per proof and breaks compatibility with FAEST
-//!    signatures unless a relation opts in to [`Relation::REUSE_CRT_WITNESS`].
+//!    signatures unless a relation enables witness reuse.
 
 pub mod aes;
 pub mod bavc;
@@ -675,10 +675,10 @@ mod tests {
     fn voleith_kat_is_generated() {
         crate::kat::check_or_regenerate("voleith_kat.json", &generate_kat(), &|key, case| {
             let witness_bytes = KatToy::<Em128f, 32>::WITNESS_BYTES;
-            let reuse = case.get("reuse_crt_witness")?.as_bool()?;
+            let reuse_crt_witness = case.get("reuse_crt_witness")?.as_bool()?;
             match (key, case.get("params")?.as_str()?) {
-                ("proof", "Em128f") => Some((0, Layout::new::<Em128f>(witness_bytes, reuse))),
-                ("proof", "Em128s") => Some((0, Layout::new::<Em128s>(witness_bytes, reuse))),
+                ("proof", "Em128f") => Some((0, Layout::new::<Em128f>(witness_bytes, reuse_crt_witness))),
+                ("proof", "Em128s") => Some((0, Layout::new::<Em128s>(witness_bytes, reuse_crt_witness))),
                 _ => None,
             }
         });
