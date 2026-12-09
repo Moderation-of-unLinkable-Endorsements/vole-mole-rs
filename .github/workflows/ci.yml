@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -39,10 +43,10 @@ jobs:
             cache: aarch64-linux-portable
             os: ubuntu-24.04-arm
             rustflags: ""
-          - name: aarch64 macOS (NEON, AES, SHA3)
-            cache: aarch64-macos
-            os: macos-latest
-            rustflags: ""
+          - name: aarch64 Linux (NEON, AES, SHA3)
+            cache: aarch64-linux-aes-sha3
+            os: ubuntu-24.04-arm
+            rustflags: "-C target-feature=+neon,+aes,+sha3"
     env:
       RUSTFLAGS: ${{ matrix.rustflags }}
     steps:
