@@ -156,12 +156,12 @@ pub(super) fn encode_redeem_witness(
     w
 }
 
-/// Length of a redemption proof for an Anchor Set of `num_anchors` Anchors.
+/// Length of a redemption proof for an Anchor Set of `num_anchors` Anchors (`num_anchors >= 1`).
 pub const fn redeem_proof_bytes(num_anchors: usize) -> usize {
     voleith::proof_bytes::<RedeemRelation>(redeem_witness_bytes(num_anchors))
 }
 
-/// Length of a redemption request for an Anchor Set of `num_anchors` Anchors.
+/// Length of a redemption request for an Anchor Set of `num_anchors` Anchors (`num_anchors >= 1`).
 pub const fn redeem_request_bytes(num_anchors: usize) -> usize {
     NF_BYTES + redeem_proof_bytes(num_anchors)
 }
@@ -242,24 +242,20 @@ impl Token {
 /// [`finalize_redeem`] succeeds. Writing before verification lets unauthenticated requests DoS the
 /// double-spend store or poison valid nullifiers.
 ///
-/// Returns [`Error::InvalidRequest`] if
-/// `request.len() != redeem_request_bytes(config.anchors().len())`.
-pub fn parse_unverified_redeem_request(config: &RedeemConfig, request: &[u8]) -> Result<Nullifier, Error> {
+/// Returns `None` if `request.len() != redeem_request_bytes(config.anchors().len())`.
+pub fn parse_unverified_redeem_request(config: &RedeemConfig, request: &[u8]) -> Option<Nullifier> {
     if request.len() != redeem_request_bytes(config.anchors.len()) {
-        return Err(Error::InvalidRequest);
+        return None;
     }
-    Ok(request[..NF_BYTES].try_into().unwrap())
+    Some(request[..NF_BYTES].try_into().unwrap())
 }
 
 /// Verify a redemption request for `config` and the digest of the challenge that triggered
-/// redemption. Returns the nullifier of the redeemed token.
+/// redemption. Returns the nullifier of the redeemed token, or `None` if the request has the wrong
+/// length or its proof doesn't verify (including if `config` or `challenge_digest` doesn't match).
 ///
 /// `config.anchors()` must contain the same keys in the exact same order as the [`AnchorSet`] used
 /// by the Client in [`Token::redeem_request`].
-///
-/// Returns [`Error::InvalidRequest`] if the request has the wrong length or its proof doesn't
-/// verify (including if `config` doesn't match, e.g., anchors in a different order, or
-/// `challenge_digest` doesn't match).
 ///
 /// Call [`parse_unverified_redeem_request`] beforehand to reject already-redeemed nullifiers
 /// before verifying the proof.
@@ -270,11 +266,7 @@ pub fn parse_unverified_redeem_request(config: &RedeemConfig, request: &[u8]) ->
 /// since a token is valid under any Anchor Set that contains its Anchor. Records must be kept for
 /// as long as tokens for these contexts are accepted (so contexts that expire, e.g., an issuance
 /// epoch, bound the storage required).
-pub fn finalize_redeem(
-    config: &RedeemConfig,
-    request: &[u8],
-    challenge_digest: &ChallengeDigest,
-) -> Result<Nullifier, Error> {
+pub fn finalize_redeem(config: &RedeemConfig, request: &[u8], challenge_digest: &ChallengeDigest) -> Option<Nullifier> {
     let nf = parse_unverified_redeem_request(config, request)?;
     let rel = RedeemRelation(RedeemInstance {
         anchors: &config.anchors.keys,
@@ -284,8 +276,5 @@ pub fn finalize_redeem(
         challenge_digest: *challenge_digest,
         max_shows: config.max_shows,
     });
-    if !voleith::verify(&rel, &request[NF_BYTES..]) {
-        return Err(Error::InvalidRequest);
-    }
-    Ok(nf)
+    voleith::verify(&rel, &request[NF_BYTES..]).then_some(nf)
 }

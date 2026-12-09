@@ -14,20 +14,28 @@
 
 //! VOLE-ACT: An Anonymous Credit Token (ACT) from VOLE-in-the-Head and UOV.
 //!
-//! A Client obtains a token holding an initial number of credits that the Issuer knows. Spending
-//! credits consumes the token and returns a change token with the updated balance. The Issuer
-//! learns how many credits were spent, but not the balance, and can't link spends to each other or
-//! to issuance. The Issuer can also refund credits into the change token.
+//! A Client requests a token from an Issuer, and the Issuer chooses the token's initial credit
+//! balance under policy when responding. Spending credits consumes the token and returns a change
+//! token with the updated balance. The verifier learns how many credits were spent, but not the
+//! balance, and can't link spends to each other or to issuance. The Issuer can also refund credits
+//! into the change token, either immediately or asynchronously after verification.
 //!
 //! Tokens are bound to an issuance context `ctx_iss`, for example to limit the epoch in which they
-//! were issued. Contexts are application-defined 16-byte values that the parties agree on out of
+//! were issued. Each spend is additionally bound to a 32-byte `challenge_digest` (e.g., the hash
+//! of a request or spend challenge) so spend proofs cannot be replayed against a different
+//! challenge. Contexts are application-defined 16-byte values that the parties agree on out of
 //! band.
+//!
+//! Spend verification takes a [`VerifyingKey`]. Because VOLE-ACT is publicly verifiable,
+//! [`VerifyingKey`] is an alias for [`PublicKey`], so edge verifiers can verify spends without
+//! holding [`SecretKey`]. Naming [`VerifyingKey`] separately keeps the API compatible with
+//! privately verifiable ACT schemes where verification requires secret key material.
 //!
 //! # Example
 //!
 //! ```
 //! use std::collections::HashSet;
-//! use getrandom::{SysRng, rand_core::{Rng, UnwrapErr}};
+//! use getrandom::{SysRng, rand_core::UnwrapErr};
 //! use vole_mole::act;
 //!
 //! let mut rng = UnwrapErr(SysRng);
@@ -37,39 +45,43 @@
 //! // Setup: The Issuer generates a key pair and publishes its public key. It remembers the
 //! // nullifier of every token that's spent, for as long as it accepts tokens for this key and
 //! // issuance context.
-//! let mut sk_bytes = [0; act::SECRET_KEY_BYTES];
-//! rng.fill_bytes(&mut sk_bytes);
-//! let sk = act::SecretKey::new(&sk_bytes);
-//! // Clients expand the published public key.
-//! let pk = &act::PublicKey::new(sk.public_key().as_bytes());
+//! let sk = act::SecretKey::generate(&mut rng);
+//! // Clients (and edge verifiers) expand the published public key.
+//! let pk = act::PublicKey::new(sk.public_key().as_bytes());
+//! let vk: &act::VerifyingKey = &pk;
 //! let mut spent = HashSet::new();
 //!
 //! // Issue.
 //! //
-//! // Client: Request a token with 100 credits.
-//! let (pending, request) = act::issue_request(100, &ctx_iss, &mut rng).unwrap();
-//! // Issuer: Check the initial balance and respond to a valid request.
-//! let response = act::issue_response(&sk, &request, 100, &ctx_iss).expect("valid request");
+//! // Client: Request a token for the issuance context.
+//! let (pending, request) = act::issue_request(&ctx_iss, &mut rng);
+//! // Issuer: Choose the initial balance (100 credits) under policy and respond to a valid request.
+//! let response = act::issue_response(&sk, &request, &ctx_iss, 100).expect("valid request");
 //! // Client: Finalize the token.
-//! let token = pending.finalize_issue(pk, &response).unwrap();
+//! let token = pending.finalize_issue(&pk, &ctx_iss, &response).unwrap();
+//! assert_eq!(token.balance(), Some(100));
 //!
 //! // Spend.
 //! //
+//! // Client and Verifier agree on the digest of the challenge that triggered the spend.
+//! let challenge_digest: act::ChallengeDigest = [1; act::CHALLENGE_DIGEST_BYTES];
 //! // Client: Request to spend 30 credits.
-//! let (pending, request) = token.spend_request(pk, 30, &ctx_iss, &mut rng).unwrap();
-//! // Issuer: Inspect the unverified nullifier and spend amount before verifying the proof, then
-//! // accept a valid spend of the expected price, record the nullifier, and refund 5 credits.
+//! let (pending, request) = token.spend_request(&pk, &ctx_iss, &challenge_digest, 30, &mut rng).unwrap();
+//! // Verifier: Inspect the unverified nullifier and spend amount before verifying the proof, then
+//! // verify with the verifying key (no secret key required) and record the nullifier.
 //! let (nf, d) = act::parse_unverified_spend_request(&request).expect("valid request length");
 //! assert_eq!(d, 30);
 //! assert!(!spent.contains(&nf));
-//! let result = act::spend_response(&sk, &request, &ctx_iss, 5).expect("valid request");
-//! assert_eq!(result.d, 30);
-//! assert!(spent.insert(result.nf));
+//! let (nf, d, verified) = act::verify_spend(vk, &request, &ctx_iss, &challenge_digest).expect("valid request");
+//! assert_eq!(d, 30);
+//! assert!(spent.insert(nf));
+//! // Issuer: Sign a replacement token with a refund of 5 credits (immediately or later).
+//! let response = act::issue_refund(&sk, verified, 5).expect("signing succeeds");
 //! // Client: Finalize the spend and keep the change token.
-//! let token = pending.finalize_spend(pk, &result.response).unwrap();
+//! let token = pending.finalize_spend(&pk, &ctx_iss, &response).unwrap();
 //! assert_eq!(token.balance(), Some(75));
 //!
-//! // A replayed request has the same nullifier, so the Issuer rejects it before verifying.
+//! // A replayed request has the same nullifier, so the Verifier rejects it before verifying.
 //! let (nf, _) = act::parse_unverified_spend_request(&request).unwrap();
 //! assert!(spent.contains(&nf));
 //! ```
@@ -79,7 +91,8 @@ mod spend;
 
 pub use issue::{ISSUE_PROOF_BYTES, ISSUE_REQUEST_BYTES, issue_request, issue_response};
 pub use spend::{
-    SPEND_PROOF_BYTES, SPEND_REQUEST_BYTES, SPEND_RESPONSE_BYTES, parse_unverified_spend_request, spend_response,
+    SPEND_PROOF_BYTES, SPEND_REQUEST_BYTES, SPEND_RESPONSE_BYTES, issue_refund, parse_unverified_spend_request,
+    verify_spend,
 };
 
 use crate::circuit::keccak800::{
@@ -102,30 +115,52 @@ type VoleithParams = voleith::Em128f;
 
 crate::keypair::define_keypair!("Issuer");
 
+/// An Issuer's verifying key for spend proofs.
+///
+/// VOLE-ACT spend verification is publicly verifiable, so `VerifyingKey` is an alias for
+/// [`PublicKey`]: verifiers can check spend requests without holding [`SecretKey`]. Naming it
+/// separately in the API allows callers and generic ACT abstractions to remain compatible with
+/// privately verifiable schemes where verification requires secret key material.
+pub type VerifyingKey = PublicKey;
+
+/// Length of an encoded [`VerifyingKey`].
+pub const VERIFYING_KEY_BYTES: usize = PUBLIC_KEY_BYTES;
+
+impl SecretKey {
+    /// The verifying key corresponding to this secret key.
+    pub fn verifying_key(&self) -> &VerifyingKey {
+        self.public_key()
+    }
+}
+
 pub const VERSION: u8 = 0;
 pub type Credits = u64;
-pub const CREDIT_BYTES: usize = 8;
+const CREDIT_BYTES: usize = 8;
 const CREDIT_BITS: usize = 64;
 pub const NF_BYTES: usize = 24;
 pub const CTX_BYTES: usize = 16;
-pub const COMMITMENT_BYTES: usize = 32;
-pub const SEED_BYTES: usize = 32;
+pub const CHALLENGE_DIGEST_BYTES: usize = 32;
+const COMMITMENT_BYTES: usize = 32;
+const SEED_BYTES: usize = 32;
 const R_BYTES: usize = 16;
 
 pub type Nullifier = [u8; NF_BYTES];
 pub type Context = [u8; CTX_BYTES];
-pub type Seed = [u8; SEED_BYTES];
-pub type Commitment = [u8; COMMITMENT_BYTES];
-/// Length of an issue response.
-pub const ISSUE_RESPONSE_BYTES: usize = N;
+pub type ChallengeDigest = [u8; CHALLENGE_DIGEST_BYTES];
+type Seed = [u8; SEED_BYTES];
+type Commitment = [u8; COMMITMENT_BYTES];
+/// Length of an issue response (`initial_credits` plus UOV preimage).
+pub const ISSUE_RESPONSE_BYTES: usize = CREDIT_BYTES + N;
 pub type IssueResponse = [u8; ISSUE_RESPONSE_BYTES];
 pub type SpendResponse = [u8; SPEND_RESPONSE_BYTES];
 /// Length of a serialized [`Token`].
 pub const TOKEN_BYTES: usize = NF_BYTES + CREDIT_BYTES + R_BYTES + CREDIT_BYTES + N;
 /// Length of a serialized [`PendingToken`].
-pub const PENDING_TOKEN_BYTES: usize = NF_BYTES + R_BYTES + CREDIT_BYTES;
+pub const PENDING_TOKEN_BYTES: usize = NF_BYTES + R_BYTES;
 /// Length of a serialized [`PendingSpend`].
 pub const PENDING_SPEND_BYTES: usize = NF_BYTES + CREDIT_BYTES + R_BYTES;
+/// Length of a serialized [`VerifiedSpend`].
+pub const VERIFIED_SPEND_BYTES: usize = uov::PUBLIC_KEY_DIGEST_BYTES + COMMITMENT_BYTES;
 type Opening = [u8; R_BYTES];
 
 const COM_DST: Dst = make_dst(b"rata", VERSION, b'c', b'0');
@@ -144,22 +179,18 @@ pub enum Error {
     InsufficientBalance,
     ChangeOverflow,
     InvalidRequest,
-    InvalidResponse,
     SigningFailed,
-    InvalidEncoding,
 }
 
 impl core::fmt::Display for Error {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(match self {
             Error::ZeroInitialCredit => "VOLE-ACT: initial credit must be positive",
-            Error::WrongIssuer => "VOLE-ACT: token wasn't issued by this Issuer for this issuance context",
+            Error::WrongIssuer => "VOLE-ACT: key or issuance context does not match the Issuer",
             Error::InsufficientBalance => "VOLE-ACT: insufficient balance",
             Error::ChangeOverflow => "VOLE-ACT: change exceeds the largest credit value",
             Error::InvalidRequest => "VOLE-ACT: invalid request",
-            Error::InvalidResponse => "VOLE-ACT: invalid response",
             Error::SigningFailed => "VOLE-ACT: failed to derive signature",
-            Error::InvalidEncoding => "VOLE-ACT: invalid serialized encoding",
         })
     }
 }
@@ -205,6 +236,22 @@ pub(crate) fn tag(c: &Commitment, x: Credits) -> uov::Target {
     keccak800::keccak_p800(tag_state(c, x))[..M].try_into().unwrap()
 }
 
+fn encode_signed_credits(credits: Credits, s: &Preimage) -> [u8; CREDIT_BYTES + N] {
+    let mut out = [0u8; CREDIT_BYTES + N];
+    out[..CREDIT_BYTES].copy_from_slice(&credits.to_le_bytes());
+    out[CREDIT_BYTES..].copy_from_slice(s);
+    out
+}
+
+fn decode_signed_credits(bytes: &[u8]) -> Option<(Credits, Preimage)> {
+    if bytes.len() != CREDIT_BYTES + N {
+        return None;
+    }
+    let credits = u64::from_le_bytes(bytes[..CREDIT_BYTES].try_into().unwrap());
+    let s: Preimage = bytes[CREDIT_BYTES..].try_into().unwrap();
+    Some((credits, s))
+}
+
 // Tokens.
 
 /// Expand a seed into (nf, r, rho).
@@ -218,10 +265,11 @@ fn expand_seed(dst: &[u8], seed: &Seed) -> (Nullifier, Opening, ProveSeed) {
     (nf, r, rho)
 }
 
-/// A VOLE-ACT token. It holds [`credit`](Token::credit) credits and a refund of
-/// [`refund`](Token::refund) credits, for a total balance of `credit() + refund()`. (The sum may
-/// exceed `Credits::MAX`, in which case [`Token::balance`] returns `None` and the change of a
-/// spend must be at most `Credits::MAX`.)
+/// A VOLE-ACT token carrying a credit balance (see [`Token::balance`]).
+///
+/// Internally a token holds a committed credit balance and a signed refund/initial-credit slot;
+/// their sum may exceed `Credits::MAX`, in which case [`Token::balance`] returns `None` and the
+/// change of a spend must be at most `Credits::MAX`.
 ///
 /// This type intentionally does not implement `Clone` because each token can only be spent once.
 pub struct Token {
@@ -245,8 +293,6 @@ impl core::fmt::Debug for Token {
 pub struct PendingToken {
     nf: Nullifier,
     r: Opening,
-    t_init: Credits,
-    c: Commitment,
 }
 
 impl core::fmt::Debug for PendingToken {
@@ -263,7 +309,6 @@ pub struct PendingSpend {
     nf: Nullifier,
     t: Credits,
     r: Opening,
-    c: Commitment,
 }
 
 impl core::fmt::Debug for PendingSpend {
@@ -272,30 +317,58 @@ impl core::fmt::Debug for PendingSpend {
     }
 }
 
-/// The result of [`spend_response`] for a valid spend request.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SpendResponseResult {
-    /// The response to send to the Client.
-    pub response: SpendResponse,
-    /// The nullifier of the spent token.
-    pub nf: Nullifier,
-    /// The number of credits spent.
-    pub d: Credits,
+/// A verified spend handle returned by [`verify_spend`] and consumed by [`issue_refund`].
+///
+/// This type intentionally does not implement `Clone` so a single verified spend cannot be
+/// refunded twice. It binds the Issuer public key digest under which the spend was verified so
+/// [`issue_refund`] rejects signing under a different key.
+pub struct VerifiedSpend {
+    pk_digest: [u8; uov::PUBLIC_KEY_DIGEST_BYTES],
+    c_next: Commitment,
+}
+
+impl core::fmt::Debug for VerifiedSpend {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("VerifiedSpend").finish_non_exhaustive()
+    }
+}
+
+impl VerifiedSpend {
+    /// Serialize the verified spend handle into a fixed-size byte array for deferred refund
+    /// issuance (for example, persisting between edge verification and a later refund).
+    ///
+    /// Store these bytes only in trusted, authenticated Issuer storage and consume them at most
+    /// once; signing the same verified spend twice would mint duplicate replacement tokens.
+    pub fn to_bytes(&self) -> [u8; VERIFIED_SPEND_BYTES] {
+        let mut out = [0u8; VERIFIED_SPEND_BYTES];
+        let mut dst = out.as_mut_slice();
+        write_slice(&mut dst, &self.pk_digest);
+        write_slice(&mut dst, &self.c_next);
+        debug_assert!(dst.is_empty());
+        out
+    }
+
+    /// Deserialize a verified spend handle previously produced by [`VerifiedSpend::to_bytes`].
+    ///
+    /// # Security
+    ///
+    /// Only deserialize bytes from trusted, authenticated Issuer storage; passing untrusted bytes
+    /// to [`issue_refund`] would sign an unverified commitment.
+    ///
+    /// Returns `None` if `bytes.len() != VERIFIED_SPEND_BYTES`.
+    pub fn from_trusted_bytes(mut bytes: &[u8]) -> Option<Self> {
+        if bytes.len() != VERIFIED_SPEND_BYTES {
+            return None;
+        }
+        let pk_digest = read_array(&mut bytes);
+        let c_next = read_array(&mut bytes);
+        debug_assert!(bytes.is_empty());
+        Some(Self { pk_digest, c_next })
+    }
 }
 
 impl Token {
-    /// The credits held by the token.
-    pub fn credit(&self) -> Credits {
-        self.t
-    }
-
-    /// The refund carried by the token.
-    pub fn refund(&self) -> Credits {
-        self.x
-    }
-
-    /// The total balance available to spend (`credit() + refund()`), or `None` if the sum
-    /// overflows [`Credits`].
+    /// The total balance available to spend, or `None` if it overflows [`Credits`].
     ///
     /// When this returns `None`, a spend must spend enough credits that the remaining change fits
     /// in [`Credits`]; otherwise [`Token::spend_request`] returns [`Error::ChangeOverflow`].
@@ -325,10 +398,10 @@ impl Token {
     /// This does not verify the token's UOV signature against an Issuer public key; only
     /// deserialize bytes from trusted, authenticated local storage.
     ///
-    /// Returns [`Error::InvalidEncoding`] if `bytes.len() != TOKEN_BYTES`.
-    pub fn from_bytes(mut bytes: &[u8]) -> Result<Self, Error> {
+    /// Returns `None` if `bytes.len() != TOKEN_BYTES`.
+    pub fn from_bytes(mut bytes: &[u8]) -> Option<Self> {
         if bytes.len() != TOKEN_BYTES {
-            return Err(Error::InvalidEncoding);
+            return None;
         }
         let nf = read_array(&mut bytes);
         let t = u64::from_le_bytes(read_array(&mut bytes));
@@ -336,7 +409,7 @@ impl Token {
         let x = u64::from_le_bytes(read_array(&mut bytes));
         let s = read_array(&mut bytes);
         debug_assert!(bytes.is_empty());
-        Ok(Self { nf, t, r, x, s })
+        Some(Self { nf, t, r, x, s })
     }
 }
 
@@ -344,7 +417,7 @@ impl PendingToken {
     /// Serialize the pending token into a fixed-size byte array for persistent client storage.
     ///
     /// The issuance context is not included in the serialized bytes and must be supplied by the
-    /// application to [`PendingToken::from_bytes`].
+    /// application to [`PendingToken::finalize_issue`].
     ///
     /// The output contains secret token material and must be stored securely. Do not deserialize
     /// and finalize the same bytes more than once, as that would produce duplicate copies of a
@@ -354,30 +427,21 @@ impl PendingToken {
         let mut dst = out.as_mut_slice();
         write_slice(&mut dst, &self.nf);
         write_slice(&mut dst, &self.r);
-        write_slice(&mut dst, &self.t_init.to_le_bytes());
         debug_assert!(dst.is_empty());
         out
     }
 
-    /// Deserialize a pending token previously produced by [`PendingToken::to_bytes`] for the
-    /// application-supplied issuance context `ctx_iss`, recomputing the commitment from the
-    /// opening so inconsistent state is unrepresentable.
+    /// Deserialize a pending token previously produced by [`PendingToken::to_bytes`].
     ///
-    /// Returns [`Error::InvalidEncoding`] if `bytes.len() != PENDING_TOKEN_BYTES`, or
-    /// [`Error::ZeroInitialCredit`] if the encoded initial credit is 0.
-    pub fn from_bytes(mut bytes: &[u8], ctx_iss: &Context) -> Result<Self, Error> {
+    /// Returns `None` if `bytes.len() != PENDING_TOKEN_BYTES`.
+    pub fn from_bytes(mut bytes: &[u8]) -> Option<Self> {
         if bytes.len() != PENDING_TOKEN_BYTES {
-            return Err(Error::InvalidEncoding);
+            return None;
         }
         let nf = read_array(&mut bytes);
         let r = read_array(&mut bytes);
-        let t_init = u64::from_le_bytes(read_array(&mut bytes));
         debug_assert!(bytes.is_empty());
-        if t_init == 0 {
-            return Err(Error::ZeroInitialCredit);
-        }
-        let c = commit(&nf, ctx_iss, t_init, &r);
-        Ok(Self { nf, r, t_init, c })
+        Some(Self { nf, r })
     }
 }
 
@@ -386,7 +450,7 @@ impl PendingSpend {
     /// example, crash recovery while awaiting a spend response).
     ///
     /// The issuance context is not included in the serialized bytes and must be supplied by the
-    /// application to [`PendingSpend::from_bytes`].
+    /// application to [`PendingSpend::finalize_spend`].
     ///
     /// The output contains secret token material and must be stored securely. Do not deserialize
     /// and finalize the same bytes more than once, as that would produce duplicate copies of a
@@ -401,21 +465,18 @@ impl PendingSpend {
         out
     }
 
-    /// Deserialize a pending spend previously produced by [`PendingSpend::to_bytes`] for the
-    /// application-supplied issuance context `ctx_iss`, recomputing the commitment from the
-    /// opening so inconsistent state is unrepresentable.
+    /// Deserialize a pending spend previously produced by [`PendingSpend::to_bytes`].
     ///
-    /// Returns [`Error::InvalidEncoding`] if `bytes.len() != PENDING_SPEND_BYTES`.
-    pub fn from_bytes(mut bytes: &[u8], ctx_iss: &Context) -> Result<Self, Error> {
+    /// Returns `None` if `bytes.len() != PENDING_SPEND_BYTES`.
+    pub fn from_bytes(mut bytes: &[u8]) -> Option<Self> {
         if bytes.len() != PENDING_SPEND_BYTES {
-            return Err(Error::InvalidEncoding);
+            return None;
         }
         let nf = read_array(&mut bytes);
         let t = u64::from_le_bytes(read_array(&mut bytes));
         let r = read_array(&mut bytes);
         debug_assert!(bytes.is_empty());
-        let c = commit(&nf, ctx_iss, t, &r);
-        Ok(Self { nf, t, r, c })
+        Some(Self { nf, t, r })
     }
 }
 

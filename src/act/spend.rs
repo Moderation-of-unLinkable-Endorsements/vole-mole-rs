@@ -87,6 +87,7 @@ pub(super) struct SpendRelation<'a> {
     d: Credits,
     c_next: Commitment,
     ctx_iss: Context,
+    challenge_digest: ChallengeDigest,
 }
 
 impl Relation for SpendRelation<'_> {
@@ -105,7 +106,8 @@ impl Relation for SpendRelation<'_> {
             .update(&self.nf)
             .update(&self.d.to_le_bytes())
             .update(&self.c_next)
-            .update(&self.ctx_iss);
+            .update(&self.ctx_iss)
+            .update(&self.challenge_digest);
     }
 
     fn constraints<Q: Qs>(&self, q: &mut Q, chal2: &[u8; QS_CHALLENGE_BYTES]) {
@@ -204,36 +206,40 @@ const REQ_OFF_PROOF: usize = REQ_OFF_C_NEXT + COMMITMENT_BYTES;
 
 impl Token {
     /// Consume the token and generate a request to spend `d` of its credits, where the token was
-    /// issued by the Issuer with public key `pk` for the issuance context. Returns the pending spend
-    /// and the request to send to the Issuer.
+    /// issued by the Issuer with public key `pk` for the issuance context. `challenge_digest`
+    /// binds the per-spend challenge or request context to the proof; [`verify_spend`] must be
+    /// called with the same digest. Returns the pending spend and the request to send to the
+    /// verifier.
     ///
     /// Note that `d == 0` is permitted by the spend circuit (a zero-credit spend refreshes the
-    /// token and folds any pending refund into its credit balance); Issuers that do not wish to
+    /// token and folds any pending refund into its credit balance); verifiers that do not wish to
     /// allow zero-credit spends must reject `d == 0`.
     ///
     /// On error, returns `(self, error)` without destroying the token:
     /// - [`Error::WrongIssuer`] if the token wasn't issued by `pk` for `ctx_iss`,
-    /// - [`Error::InsufficientBalance`] if `d` exceeds `credit() + refund()`,
-    /// - [`Error::ChangeOverflow`] if `credit() + refund() - d` exceeds [`Credits::MAX`].
+    /// - [`Error::InsufficientBalance`] if `d` exceeds the token's balance,
+    /// - [`Error::ChangeOverflow`] if the remaining change exceeds [`Credits::MAX`].
     #[allow(clippy::result_large_err)]
     pub fn spend_request(
         self,
         pk: &PublicKey,
-        d: Credits,
         ctx_iss: &Context,
+        challenge_digest: &ChallengeDigest,
+        d: Credits,
         rng: &mut (impl CryptoRng + ?Sized),
     ) -> Result<(PendingSpend, Vec<u8>), (Self, Error)> {
         let mut seed = [0u8; SEED_BYTES];
         rng.fill_bytes(&mut seed);
-        self.spend_request_with_seed(pk, d, ctx_iss, &seed)
+        self.spend_request_with_seed(pk, ctx_iss, challenge_digest, d, &seed)
     }
 
     #[allow(clippy::result_large_err)]
     pub(super) fn spend_request_with_seed(
         self,
         pk: &PublicKey,
-        d: Credits,
         ctx_iss: &Context,
+        challenge_digest: &ChallengeDigest,
+        d: Credits,
         seed: &Seed,
     ) -> Result<(PendingSpend, Vec<u8>), (Self, Error)> {
         if !bool::from(pk.uov().eval(&self.s).ct_eq(&tag(&commit(&self.nf, ctx_iss, self.t, &self.r), self.x))) {
@@ -251,7 +257,14 @@ impl Token {
         let c_next = commit(&nf_next, ctx_iss, t_next, &r_next);
         let st = SpendState { nf: self.nf, t: self.t, r: self.r, x: self.x, s: self.s, nf_next, t_next, r_next };
         let w = encode_spend_witness(&st, d, ctx_iss);
-        let rel = SpendRelation { pk: pk.uov(), nf: self.nf, d, c_next, ctx_iss: *ctx_iss };
+        let rel = SpendRelation {
+            pk: pk.uov(),
+            nf: self.nf,
+            d,
+            c_next,
+            ctx_iss: *ctx_iss,
+            challenge_digest: *challenge_digest,
+        };
         let proof = voleith::prove(&rel, &w, &rho);
 
         let mut req = Vec::with_capacity(SPEND_REQUEST_BYTES);
@@ -259,80 +272,102 @@ impl Token {
         req.extend_from_slice(&d.to_le_bytes());
         req.extend_from_slice(&c_next);
         req.extend_from_slice(&proof);
-        Ok((PendingSpend { nf: nf_next, t: t_next, r: r_next, c: c_next }, req))
+        Ok((PendingSpend { nf: nf_next, t: t_next, r: r_next }, req))
     }
 }
 
 /// Parse the unverified nullifier and spend amount `(nf, d)` from a spend request without running
 /// proof verification.
 ///
-/// This lets an Issuer check that `d` matches the expected price (including rejecting `d == 0`,
+/// This lets a verifier check that `d` matches the expected price (including rejecting `d == 0`,
 /// which otherwise satisfies the spend circuit) and do a read-only lookup in its spent-nullifier
-/// store before paying for VOLEitH verification and UOV signing in [`spend_response`].
+/// store before paying for VOLEitH verification in [`verify_spend`].
 ///
 /// **Warning:** This function does not verify the spend proof. Reading the spent-nullifier store
-/// before verification is OK, but wait to write/record the nullifier until [`spend_response`]
+/// before verification is OK, but wait to write/record the nullifier until [`verify_spend`]
 /// succeeds. Writing before verification lets unauthenticated requests DoS the double-spend store
 /// or poison valid nullifiers.
 ///
-/// Returns [`Error::InvalidRequest`] if `request.len() != SPEND_REQUEST_BYTES`.
-pub fn parse_unverified_spend_request(request: &[u8]) -> Result<(Nullifier, Credits), Error> {
+/// Returns `None` if `request.len() != SPEND_REQUEST_BYTES`.
+pub fn parse_unverified_spend_request(request: &[u8]) -> Option<(Nullifier, Credits)> {
     if request.len() != SPEND_REQUEST_BYTES {
-        return Err(Error::InvalidRequest);
+        return None;
     }
     let nf: Nullifier = request[..NF_BYTES].try_into().unwrap();
     let d = u64::from_le_bytes(request[REQ_OFF_D..REQ_OFF_C_NEXT].try_into().unwrap());
-    Ok((nf, d))
+    Some((nf, d))
 }
 
-/// Respond to a spend request with the Issuer's secret key: verify the spend proof for the
-/// corresponding public key and the issuance context, and sign the updated state with the given
-/// refund. Returns the response, the nullifier of the spent token, and the number of credits spent.
+/// Verify a spend request with the Issuer's [`VerifyingKey`], issuance context, and spend
+/// challenge digest.
 ///
-/// Returns [`Error::InvalidRequest`] if the request has the wrong length or its proof doesn't
-/// verify, and [`Error::SigningFailed`] if signature derivation fails.
+/// Returns `Some((nf, d, verified))` on success, where `nf` is the nullifier of the spent token,
+/// `d` is the number of credits spent, and `verified` is a one-shot [`VerifiedSpend`] handle that
+/// can be passed to [`issue_refund`] to sign a replacement token (immediately or later) or
+/// discarded if no replacement token will be issued. Returns `None` if the request has the wrong
+/// length or its proof doesn't verify for `vk`, `ctx_iss`, and `challenge_digest`.
 ///
 /// Note that `d == 0` satisfies the spend circuit; callers must enforce `d > 0` or
 /// `d == expected_price` as required by the application. Call [`parse_unverified_spend_request`]
 /// beforehand to check `d` and reject already-spent nullifiers before verifying the proof.
 ///
 /// It's the caller's responsibility to check that the number of credits spent is what it expects,
-/// to record the nullifier of every token spent under this key and issuance context, and to reject
-/// a request whose nullifier it has already recorded. Records must be kept for as long as tokens
-/// for this key and issuance context are accepted.
-pub fn spend_response(
-    sk: &SecretKey,
+/// to record the nullifier of every token spent under this key and issuance context before calling
+/// [`issue_refund`], and to reject a request whose nullifier it has already recorded. Records must
+/// be kept for as long as tokens for this key and issuance context are accepted.
+pub fn verify_spend(
+    vk: &VerifyingKey,
     request: &[u8],
     ctx_iss: &Context,
-    refund: Credits,
-) -> Result<SpendResponseResult, Error> {
+    challenge_digest: &ChallengeDigest,
+) -> Option<(Nullifier, Credits, VerifiedSpend)> {
     let (nf, d) = parse_unverified_spend_request(request)?;
     let c_next: Commitment = request[REQ_OFF_C_NEXT..REQ_OFF_PROOF].try_into().unwrap();
-    let rel = SpendRelation { pk: sk.public_key().uov(), nf, d, c_next, ctx_iss: *ctx_iss };
+    let rel = SpendRelation { pk: vk.uov(), nf, d, c_next, ctx_iss: *ctx_iss, challenge_digest: *challenge_digest };
     if !voleith::verify(&rel, &request[REQ_OFF_PROOF..]) {
-        return Err(Error::InvalidRequest);
+        return None;
     }
-    let s = sk.derive_preimage(&tag(&c_next, refund)).map_err(|_| Error::SigningFailed)?;
-    let mut response = [0u8; SPEND_RESPONSE_BYTES];
-    response[..CREDIT_BYTES].copy_from_slice(&refund.to_le_bytes());
-    response[CREDIT_BYTES..].copy_from_slice(&s);
-    Ok(SpendResponseResult { response, nf, d })
+    Some((nf, d, VerifiedSpend { pk_digest: *vk.uov().digest(), c_next }))
+}
+
+/// Sign a replacement token for a previously verified spend, crediting `refund` credits to the
+/// change token.
+///
+/// Consumes `verified` on success so a single verified spend cannot be refunded twice. Callers
+/// should record the spent token's nullifier in their double-spend store before invoking this
+/// function.
+///
+/// On error, returns `(verified, error)` without discarding the handle:
+/// - [`Error::WrongIssuer`] if `sk` does not match the [`VerifyingKey`] under which `verified`
+///   was verified,
+/// - [`Error::SigningFailed`] if signature derivation fails.
+pub fn issue_refund(
+    sk: &SecretKey,
+    verified: VerifiedSpend,
+    refund: Credits,
+) -> Result<SpendResponse, (VerifiedSpend, Error)> {
+    if sk.public_key().uov().digest() != &verified.pk_digest {
+        return Err((verified, Error::WrongIssuer));
+    }
+    let Ok(s) = sk.derive_preimage(&tag(&verified.c_next, refund)) else {
+        return Err((verified, Error::SigningFailed));
+    };
+    Ok(encode_signed_credits(refund, &s))
 }
 
 impl PendingSpend {
-    /// Finalize the spend with the Issuer's public key.
+    /// Finalize the spend with the Issuer's public key and issuance context.
     ///
-    /// Returns `Err((self, Error::InvalidResponse))` if `response` has the wrong length or isn't a
-    /// valid signature of the updated state and the refund under `pk`, returning `self` so the
-    /// caller can retry with a valid response.
-    pub fn finalize_spend(self, pk: &PublicKey, response: &[u8]) -> Result<Token, (Self, Error)> {
-        if response.len() != SPEND_RESPONSE_BYTES {
-            return Err((self, Error::InvalidResponse));
-        }
-        let x = u64::from_le_bytes(response[..CREDIT_BYTES].try_into().unwrap());
-        let s: Preimage = response[CREDIT_BYTES..].try_into().unwrap();
-        if pk.uov().eval(&s) != tag(&self.c, x) {
-            return Err((self, Error::InvalidResponse));
+    /// Returns `Err(self)` if `response` has the wrong length or isn't a valid signature of the
+    /// updated state and the refund under `pk` for `ctx_iss`, returning `self` so the caller can
+    /// retry with a valid response.
+    pub fn finalize_spend(self, pk: &PublicKey, ctx_iss: &Context, response: &[u8]) -> Result<Token, Self> {
+        let Some((x, s)) = decode_signed_credits(response) else {
+            return Err(self);
+        };
+        let c = commit(&self.nf, ctx_iss, self.t, &self.r);
+        if pk.uov().eval(&s) != tag(&c, x) {
+            return Err(self);
         }
         Ok(Token { nf: self.nf, t: self.t, r: self.r, x, s })
     }

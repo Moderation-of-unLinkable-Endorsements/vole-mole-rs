@@ -39,7 +39,7 @@
 //!
 //! ```
 //! use std::collections::HashSet;
-//! use getrandom::{SysRng, rand_core::{Rng, UnwrapErr}};
+//! use getrandom::{SysRng, rand_core::UnwrapErr};
 //! use vole_mole::ihat;
 //!
 //! let mut rng = UnwrapErr(SysRng);
@@ -49,13 +49,7 @@
 //! let max_shows: ihat::ShowCount = 2;
 //!
 //! // Setup: Each Anchor generates a key pair and publishes its public key.
-//! let anchor_sks: Vec<ihat::SecretKey> = (0..3)
-//!     .map(|_| {
-//!         let mut sk_bytes = [0; ihat::SECRET_KEY_BYTES];
-//!         rng.fill_bytes(&mut sk_bytes);
-//!         ihat::SecretKey::new(&sk_bytes)
-//!     })
-//!     .collect();
+//! let anchor_sks: Vec<ihat::SecretKey> = (0..3).map(|_| ihat::SecretKey::generate(&mut rng)).collect();
 //! // Clients and Moderators expand the published public keys. Moderators accept tokens from an
 //! // Anchor Set, and remember the nullifier of every token they accept.
 //! let anchor_pks: Vec<ihat::PublicKey> =
@@ -71,7 +65,7 @@
 //! // Anchor: Respond to a valid request.
 //! let response = ihat::issue_response(&anchor_sks[1], &request, &ctx_iss).expect("valid request");
 //! // Client: Finalize the token.
-//! let token = pending.finalize_issue(&anchor_pks[1], &response).unwrap();
+//! let token = pending.finalize_issue(&anchor_pks[1], &ctx_iss, &response).unwrap();
 //!
 //! // Redeem.
 //! //
@@ -131,14 +125,14 @@ const SHOW_INDEX_BITS: usize = 16;
 pub const NF_BYTES: usize = 24;
 pub const CTX_BYTES: usize = 16;
 pub const CHALLENGE_DIGEST_BYTES: usize = 32;
-pub const SEED_BYTES: usize = 32;
+const SEED_BYTES: usize = 32;
 const R_BYTES: usize = 16;
 const NF_KEY_BYTES: usize = 16;
 
 pub type Nullifier = [u8; NF_BYTES];
 pub type Context = [u8; CTX_BYTES];
 pub type ChallengeDigest = [u8; CHALLENGE_DIGEST_BYTES];
-pub type Seed = [u8; SEED_BYTES];
+type Seed = [u8; SEED_BYTES];
 /// Length of an issue response.
 pub const ISSUE_RESPONSE_BYTES: usize = N;
 pub type IssueResponse = [u8; ISSUE_RESPONSE_BYTES];
@@ -161,26 +155,14 @@ const REDEEM_SEED_DST: Dst = make_dst(b"mous", VERSION, b's', b'1');
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Error {
-    InvalidAnchorSet,
     InvalidToken,
-    InvalidRequest,
-    InvalidResponse,
-    SigningFailed,
-    InvalidEncoding,
-    ZeroMaxShows,
     ShowIndexOutOfRange,
 }
 
 impl core::fmt::Display for Error {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(match self {
-            Error::InvalidAnchorSet => "VOLE-IHAT: invalid Anchor Set",
             Error::InvalidToken => "VOLE-IHAT: invalid token",
-            Error::InvalidRequest => "VOLE-IHAT: invalid request",
-            Error::InvalidResponse => "VOLE-IHAT: invalid response",
-            Error::SigningFailed => "VOLE-IHAT: failed to derive signature",
-            Error::InvalidEncoding => "VOLE-IHAT: invalid serialized encoding",
-            Error::ZeroMaxShows => "VOLE-IHAT: maximum shows must be positive",
             Error::ShowIndexOutOfRange => "VOLE-IHAT: show index must be less than maximum shows",
         })
     }
@@ -355,19 +337,18 @@ impl<'a> AnchorSet<'a> {
     /// Order is preserved and bound into redemption proofs; the Client and Moderator must pass the
     /// keys in the exact same order.
     ///
-    /// Returns [`Error::InvalidAnchorSet`] if `keys` is empty, has more than `u32::MAX` keys, or
-    /// has a repeated key.
-    pub fn new(keys: impl IntoIterator<Item = &'a PublicKey>) -> Result<Self, Error> {
+    /// Returns `None` if `keys` is empty, has more than `u32::MAX` keys, or has a repeated key.
+    pub fn new(keys: impl IntoIterator<Item = &'a PublicKey>) -> Option<Self> {
         let keys: Vec<_> = keys.into_iter().map(PublicKey::uov).collect();
         if keys.is_empty() || u32::try_from(keys.len()).is_err() {
-            return Err(Error::InvalidAnchorSet);
+            return None;
         }
         let mut digests: Vec<_> = keys.iter().map(|pk| pk.digest()).collect();
         digests.sort_unstable();
         if digests.windows(2).any(|d| d[0] == d[1]) {
-            return Err(Error::InvalidAnchorSet);
+            return None;
         }
-        Ok(AnchorSet { keys })
+        Some(AnchorSet { keys })
     }
 
     pub fn len(&self) -> usize {
@@ -413,17 +394,12 @@ impl<'a> RedeemConfig<'a> {
     /// Construct a redemption configuration for `anchors`, `ctx_iss`, `ctx_red`, and per-context
     /// show limit `max_shows`.
     ///
-    /// Returns [`Error::ZeroMaxShows`] if `max_shows` is 0.
-    pub fn new(
-        anchors: &'a AnchorSet<'a>,
-        ctx_iss: Context,
-        ctx_red: Context,
-        max_shows: ShowCount,
-    ) -> Result<Self, Error> {
+    /// Returns `None` if `max_shows` is 0.
+    pub fn new(anchors: &'a AnchorSet<'a>, ctx_iss: Context, ctx_red: Context, max_shows: ShowCount) -> Option<Self> {
         if max_shows == 0 {
-            return Err(Error::ZeroMaxShows);
+            return None;
         }
-        Ok(Self { anchors, ctx_iss, ctx_red, max_shows })
+        Some(Self { anchors, ctx_iss, ctx_red, max_shows })
     }
 
     pub fn anchors(&self) -> &'a AnchorSet<'a> {
@@ -450,7 +426,6 @@ impl<'a> RedeemConfig<'a> {
 pub struct PendingToken {
     nf_key: NfKey,
     r: Opening,
-    t: Commitment,
 }
 
 impl core::fmt::Debug for PendingToken {
@@ -463,7 +438,7 @@ impl PendingToken {
     /// Serialize the pending token into a fixed-size byte array for persistent client storage.
     ///
     /// The issuance context is not included in the serialized bytes and must be supplied by the
-    /// application to [`PendingToken::from_bytes`].
+    /// application to [`PendingToken::finalize_issue`].
     ///
     /// The output contains secret token material and must be stored securely.
     pub fn to_bytes(&self) -> [u8; PENDING_TOKEN_BYTES] {
@@ -475,20 +450,17 @@ impl PendingToken {
         out
     }
 
-    /// Deserialize a pending token previously produced by [`PendingToken::to_bytes`] for the
-    /// application-supplied issuance context `ctx_iss`, recomputing the commitment from the
-    /// opening so inconsistent state is unrepresentable.
+    /// Deserialize a pending token previously produced by [`PendingToken::to_bytes`].
     ///
-    /// Returns [`Error::InvalidEncoding`] if `bytes.len() != PENDING_TOKEN_BYTES`.
-    pub fn from_bytes(mut bytes: &[u8], ctx_iss: &Context) -> Result<Self, Error> {
+    /// Returns `None` if `bytes.len() != PENDING_TOKEN_BYTES`.
+    pub fn from_bytes(mut bytes: &[u8]) -> Option<Self> {
         if bytes.len() != PENDING_TOKEN_BYTES {
-            return Err(Error::InvalidEncoding);
+            return None;
         }
         let nf_key = read_array(&mut bytes);
         let r = read_array(&mut bytes);
         debug_assert!(bytes.is_empty());
-        let t = commit(&nf_key, ctx_iss, &r);
-        Ok(Self { nf_key, r, t })
+        Some(Self { nf_key, r })
     }
 }
 
@@ -525,16 +497,16 @@ impl Token {
     /// This does not verify the token's UOV signature against an Anchor public key; only
     /// deserialize bytes from trusted, authenticated local storage.
     ///
-    /// Returns [`Error::InvalidEncoding`] if `bytes.len() != TOKEN_BYTES`.
-    pub fn from_bytes(mut bytes: &[u8]) -> Result<Self, Error> {
+    /// Returns `None` if `bytes.len() != TOKEN_BYTES`.
+    pub fn from_bytes(mut bytes: &[u8]) -> Option<Self> {
         if bytes.len() != TOKEN_BYTES {
-            return Err(Error::InvalidEncoding);
+            return None;
         }
         let nf_key = read_array(&mut bytes);
         let r = read_array(&mut bytes);
         let s = read_array(&mut bytes);
         debug_assert!(bytes.is_empty());
-        Ok(Self { nf_key, r, s })
+        Some(Self { nf_key, r, s })
     }
 }
 

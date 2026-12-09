@@ -44,6 +44,13 @@ macro_rules! define_keypair {
                 Self { sk, pk: PublicKey(pk) }
             }
 
+            /// Generate a fresh key pair from a cryptographically secure random number generator.
+            pub fn generate(rng: &mut (impl rand_core::CryptoRng + ?Sized)) -> Self {
+                let mut bytes = [0u8; SECRET_KEY_BYTES];
+                rng.fill_bytes(&mut bytes);
+                Self::new(&bytes)
+            }
+
             /// The public key.
             pub fn public_key(&self) -> &PublicKey {
                 &self.pk
@@ -57,12 +64,32 @@ macro_rules! define_keypair {
             }
         }
 
+        impl core::fmt::Debug for SecretKey {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                f.debug_struct("SecretKey").finish_non_exhaustive()
+            }
+        }
+
         #[doc = concat!("An ", $holder, "'s public key.")]
         ///
         /// The encoded public key is [`PUBLIC_KEY_BYTES`] (46,591) bytes. Before it can be used, it
         /// must be expanded with [`PublicKey::new`], which is relatively expensive, so cache the
         /// expanded key across requests rather than expanding it per request.
         pub struct PublicKey($crate::uov::PublicKey);
+
+        impl core::fmt::Debug for PublicKey {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                f.debug_struct("PublicKey").finish_non_exhaustive()
+            }
+        }
+
+        impl PartialEq for PublicKey {
+            fn eq(&self, other: &Self) -> bool {
+                self.as_bytes() == other.as_bytes()
+            }
+        }
+
+        impl Eq for PublicKey {}
 
         impl PublicKey {
             /// Expand the encoded public key.

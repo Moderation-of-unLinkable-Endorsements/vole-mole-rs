@@ -87,36 +87,37 @@ pub(super) fn issue_request_with_seed(ctx_iss: &Context, seed: &Seed) -> (Pendin
     let mut req = Vec::with_capacity(ISSUE_REQUEST_BYTES);
     req.extend_from_slice(&t);
     req.extend_from_slice(&proof);
-    (PendingToken { nf_key, r, t }, req)
+    (PendingToken { nf_key, r }, req)
 }
 
 /// Respond to an issue request for the issuance context with the Anchor's secret key.
 ///
-/// Returns [`Error::InvalidRequest`] if the request has the wrong length or its proof doesn't
-/// verify for `ctx_iss`, and [`Error::SigningFailed`] if signature derivation fails.
-pub fn issue_response(sk: &SecretKey, request: &[u8], ctx_iss: &Context) -> Result<IssueResponse, Error> {
+/// Returns `None` if the request has the wrong length, its proof doesn't verify for `ctx_iss`, or
+/// signature derivation fails.
+pub fn issue_response(sk: &SecretKey, request: &[u8], ctx_iss: &Context) -> Option<IssueResponse> {
     if request.len() != ISSUE_REQUEST_BYTES {
-        return Err(Error::InvalidRequest);
+        return None;
     }
     let t: Commitment = request[..M].try_into().unwrap();
     if !voleith::verify(&IssueRelation { t, ctx_iss: *ctx_iss }, &request[M..]) {
-        return Err(Error::InvalidRequest);
+        return None;
     }
-    sk.derive_preimage(&t).map_err(|_| Error::SigningFailed)
+    sk.derive_preimage(&t).ok()
 }
 
 impl PendingToken {
-    /// Finalize issuance with the issuing Anchor's public key.
+    /// Finalize issuance with the issuing Anchor's public key and issuance context.
     ///
-    /// Returns `Err((self, Error::InvalidResponse))` if `response` has the wrong length or isn't a
-    /// valid signature of the Client's commitment under `pk`, returning `self` so the caller can
-    /// retry with a valid response.
-    pub fn finalize_issue(self, pk: &PublicKey, response: &[u8]) -> Result<Token, (Self, Error)> {
+    /// Returns `Err(self)` if `response` has the wrong length or isn't a valid signature of the
+    /// Client's commitment under `pk` for `ctx_iss`, returning `self` so the caller can retry with
+    /// a valid response.
+    pub fn finalize_issue(self, pk: &PublicKey, ctx_iss: &Context, response: &[u8]) -> Result<Token, Self> {
         let Ok(s): Result<Preimage, _> = response.try_into() else {
-            return Err((self, Error::InvalidResponse));
+            return Err(self);
         };
-        if pk.uov().eval(&s) != self.t {
-            return Err((self, Error::InvalidResponse));
+        let t = commit(&self.nf_key, ctx_iss, &self.r);
+        if pk.uov().eval(&s) != t {
+            return Err(self);
         }
         Ok(Token { nf_key: self.nf_key, r: self.r, s })
     }

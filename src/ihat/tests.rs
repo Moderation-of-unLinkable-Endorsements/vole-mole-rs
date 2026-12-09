@@ -106,7 +106,7 @@ fn generate_kat() -> Value {
         let (pending, request) = issue::issue_request_with_seed(&ctx_iss, &seed);
         let response = issue_response(&sks[issuer], &request, &ctx_iss).expect("issue proof verifies");
         let (nf_key, r) = (pending.nf_key, pending.r);
-        let token = pending.finalize_issue(sks[issuer].public_key(), &response).expect("issuance finalizes");
+        let token = pending.finalize_issue(sks[issuer].public_key(), &ctx_iss, &response).expect("issuance finalizes");
         assert!(token.nf_key == nf_key && token.r == r && token.s == response);
 
         let mut seen_nfs = HashSet::new();
@@ -117,9 +117,9 @@ fn generate_kat() -> Value {
             let config = RedeemConfig::new(&anchors, ctx_iss, rd.ctx_red, rd.max_shows).unwrap();
             let redeem_request =
                 token.redeem_request_with_seed(&config, &rd.challenge_digest, rd.show_index, &rd.seed).unwrap();
-            assert_eq!(parse_unverified_redeem_request(&config, &redeem_request).unwrap(), nf);
+            assert_eq!(parse_unverified_redeem_request(&config, &redeem_request), Some(nf));
             let redeemed_nf = finalize_redeem(&config, &redeem_request, &rd.challenge_digest);
-            assert_eq!(redeemed_nf, Ok(nf), "redemption {j} of case {i} verifies");
+            assert_eq!(redeemed_nf, Some(nf), "redemption {j} of case {i} verifies");
             let redeem_witness = redeem::encode_redeem_witness(
                 &nf_key,
                 &ctx_iss,
@@ -219,7 +219,7 @@ fn issue_token(issuer: &SecretKey) -> Token {
     let ctx_iss: Context = filled(0x10);
     let (pending, req) = issue::issue_request_with_seed(&ctx_iss, &filled(0x50));
     let resp = issue_response(issuer, &req, &ctx_iss).unwrap();
-    pending.finalize_issue(issuer.public_key(), &resp).unwrap()
+    pending.finalize_issue(issuer.public_key(), &ctx_iss, &resp).unwrap()
 }
 
 /// Redeem `token` with `anchors`, check that the request verifies, and return it.
@@ -228,7 +228,7 @@ fn redeem(token: &Token, anchors: &AnchorSet) -> Vec<u8> {
     let cfg = RedeemConfig::new(anchors, ctx_iss, ctx_red, 1).unwrap();
     let rreq = token.redeem_request_with_seed(&cfg, &cd, 0, &filled(0x90)).unwrap();
     assert_eq!(rreq.len(), redeem_request_bytes(anchors.len()));
-    assert_eq!(finalize_redeem(&cfg, &rreq, &cd), Ok(derive(&token.nf_key, &ctx_red, 0)));
+    assert_eq!(finalize_redeem(&cfg, &rreq, &cd), Some(derive(&token.nf_key, &ctx_red, 0)));
     rreq
 }
 
@@ -252,7 +252,7 @@ fn redeem_rejects_other_anchor_set() {
     for n in [6, 4, 1] {
         let anchors = anchor_set(&sks[..n]);
         let cfg = RedeemConfig::new(&anchors, ctx_iss, ctx_red, 1).unwrap();
-        assert_eq!(finalize_redeem(&cfg, &rreq, &cd), Err(Error::InvalidRequest), "{n} anchors");
+        assert_eq!(finalize_redeem(&cfg, &rreq, &cd), None, "{n} anchors");
     }
 }
 
@@ -277,28 +277,30 @@ fn redeem_rejects_selector_padding_bits() {
         let proof = voleith::prove(&redeem::RedeemRelation(inst), &w, &[0x42; PROVE_SEED_BYTES]);
         [&nf[..], &proof].concat()
     };
-    assert_eq!(finalize_redeem(&cfg, &prove(false), &cd), Ok(nf));
+    assert_eq!(finalize_redeem(&cfg, &prove(false), &cd), Some(nf));
     // With debug assertions, the prover panics on the unsatisfied constraint.
     #[cfg(debug_assertions)]
     assert!(std::panic::catch_unwind(|| prove(true)).is_err());
     #[cfg(not(debug_assertions))]
-    assert_eq!(finalize_redeem(&cfg, &prove(true), &cd), Err(Error::InvalidRequest));
+    assert_eq!(finalize_redeem(&cfg, &prove(true), &cd), None);
 }
 
 #[test]
 fn anchor_set_rejects_empty_and_repeated_keys() {
     let sks = anchor_sks(3);
     let pks: Vec<&PublicKey> = sks.iter().map(|sk| sk.public_key()).collect();
-    assert_eq!(AnchorSet::new([]).err(), Some(Error::InvalidAnchorSet));
-    assert_eq!(AnchorSet::new([pks[0], pks[1], pks[0]]).err(), Some(Error::InvalidAnchorSet));
-    assert_eq!(AnchorSet::new([pks[2], pks[1], pks[1]]).err(), Some(Error::InvalidAnchorSet));
-    assert!(AnchorSet::new(pks).is_ok());
+    assert!(AnchorSet::new([]).is_none());
+    assert!(AnchorSet::new([pks[0], pks[1], pks[0]]).is_none());
+    assert!(AnchorSet::new([pks[2], pks[1], pks[1]]).is_none());
+    let set = AnchorSet::new(pks).unwrap();
+    assert_eq!(set.len(), 3);
+    assert!(!set.is_empty());
 }
 
 #[test]
 fn anchor_set_validation() {
     // Empty anchor set is rejected.
-    assert_eq!(AnchorSet::new(core::iter::empty()).err(), Some(Error::InvalidAnchorSet));
+    assert!(AnchorSet::new(core::iter::empty()).is_none());
 
     let pks: Vec<PublicKey> = (0..300)
         .map(|i: usize| {
@@ -309,8 +311,8 @@ fn anchor_set_validation() {
         .collect();
 
     // Duplicate keys are rejected.
-    assert_eq!(AnchorSet::new([&pks[0], &pks[0]]).err(), Some(Error::InvalidAnchorSet));
-    assert_eq!(AnchorSet::new([&pks[0], &pks[1], &pks[0]]).err(), Some(Error::InvalidAnchorSet));
+    assert!(AnchorSet::new([&pks[0], &pks[0]]).is_none());
+    assert!(AnchorSet::new([&pks[0], &pks[1], &pks[0]]).is_none());
 
     // Any positive number of distinct keys is accepted, including more than 64 and 256.
     let single = AnchorSet::new([&pks[0]]).unwrap();
@@ -326,6 +328,10 @@ fn anchor_set_validation() {
 fn issue_negative_cases() {
     let sk = SecretKey::new(&[10u8; SECRET_KEY_BYTES]);
     let other_sk = SecretKey::new(&[11u8; SECRET_KEY_BYTES]);
+    assert_eq!(format!("{sk:?}"), "SecretKey { .. }");
+    assert_eq!(format!("{:?}", sk.public_key()), "PublicKey { .. }");
+    assert_ne!(sk.public_key(), other_sk.public_key());
+
     let ctx_iss: Context = *b"ihat-ctx-iss-001";
     let wrong_ctx_iss: Context = *b"ihat-ctx-iss-002";
 
@@ -333,36 +339,33 @@ fn issue_negative_cases() {
     assert_eq!(req.len(), ISSUE_REQUEST_BYTES);
 
     // Malformed request lengths.
-    assert_eq!(issue_response(&sk, &[], &ctx_iss), Err(Error::InvalidRequest));
-    assert_eq!(issue_response(&sk, &req[..ISSUE_REQUEST_BYTES - 1], &ctx_iss), Err(Error::InvalidRequest));
+    assert!(issue_response(&sk, &[], &ctx_iss).is_none());
+    assert!(issue_response(&sk, &req[..ISSUE_REQUEST_BYTES - 1], &ctx_iss).is_none());
     let mut too_long = req.clone();
     too_long.push(0);
-    assert_eq!(issue_response(&sk, &too_long, &ctx_iss), Err(Error::InvalidRequest));
+    assert!(issue_response(&sk, &too_long, &ctx_iss).is_none());
 
     // Wrong issuance context.
-    assert_eq!(issue_response(&sk, &req, &wrong_ctx_iss), Err(Error::InvalidRequest));
+    assert!(issue_response(&sk, &req, &wrong_ctx_iss).is_none());
 
     // Commitment and proof byte tampering.
     for pos in [0, M - 1, M, M + ISSUE_PROOF_BYTES / 2, ISSUE_REQUEST_BYTES - 1] {
         let mut tampered = req.clone();
         tampered[pos] ^= 1;
-        assert_eq!(issue_response(&sk, &tampered, &ctx_iss), Err(Error::InvalidRequest), "tampered issue byte {pos}");
+        assert!(issue_response(&sk, &tampered, &ctx_iss).is_none(), "tampered issue byte {pos}");
     }
 
-    // Wrong anchor public key, bad length, or tampered response during finalize_issue (preserving pending).
+    // Wrong anchor public key, wrong ctx_iss, bad length, or tampered response during finalize_issue (preserving pending).
     let resp = issue_response(&sk, &req, &ctx_iss).expect("valid issue request");
-    let (pending, err) = pending.finalize_issue(other_sk.public_key(), &resp).unwrap_err();
-    assert_eq!(err, Error::InvalidResponse);
-    let (mut pending, err) = pending.finalize_issue(sk.public_key(), &resp[..ISSUE_RESPONSE_BYTES - 1]).unwrap_err();
-    assert_eq!(err, Error::InvalidResponse);
+    let pending = pending.finalize_issue(other_sk.public_key(), &ctx_iss, &resp).unwrap_err();
+    let pending = pending.finalize_issue(sk.public_key(), &wrong_ctx_iss, &resp).unwrap_err();
+    let mut pending = pending.finalize_issue(sk.public_key(), &ctx_iss, &resp[..ISSUE_RESPONSE_BYTES - 1]).unwrap_err();
     for pos in [0, ISSUE_RESPONSE_BYTES - 1] {
         let mut bad_resp = resp;
         bad_resp[pos] ^= 1;
-        let (p, err) = pending.finalize_issue(sk.public_key(), &bad_resp).unwrap_err();
-        assert_eq!(err, Error::InvalidResponse);
-        pending = p;
+        pending = pending.finalize_issue(sk.public_key(), &ctx_iss, &bad_resp).unwrap_err();
     }
-    assert!(pending.finalize_issue(sk.public_key(), &resp).is_ok());
+    assert!(pending.finalize_issue(sk.public_key(), &ctx_iss, &resp).is_ok());
 }
 
 #[test]
@@ -380,7 +383,7 @@ fn redeem_negative_cases() {
 
     let (pending, req) = issue::issue_request_with_seed(&ctx_iss, &[23u8; SEED_BYTES]);
     let resp = issue_response(&sk1, &req, &ctx_iss).expect("valid issue");
-    let token = pending.finalize_issue(sk1.public_key(), &resp).expect("valid finalize");
+    let token = pending.finalize_issue(sk1.public_key(), &ctx_iss, &resp).expect("valid finalize");
 
     let anchors = AnchorSet::new([sk0.public_key(), sk1.public_key()]).unwrap();
     let other_anchors = AnchorSet::new([sk0.public_key(), sk2.public_key()]).unwrap();
@@ -403,33 +406,33 @@ fn redeem_negative_cases() {
     let rreq = token.redeem_request_with_seed(&cfg, &cd, 0, &[25u8; SEED_BYTES]).unwrap();
     assert_eq!(rreq.len(), request_bytes);
     let expected_nf = derive(&token.nf_key, &ctx_red, 0);
-    assert_eq!(parse_unverified_redeem_request(&cfg, &rreq), Ok(expected_nf));
-    assert_eq!(parse_unverified_redeem_request(&cfg, &rreq[..request_bytes - 1]), Err(Error::InvalidRequest));
-    assert_eq!(parse_unverified_redeem_request(&cfg, &vec![0u8; request_bytes + 1]), Err(Error::InvalidRequest));
-    assert_eq!(finalize_redeem(&cfg, &rreq, &cd), Ok(expected_nf));
+    assert_eq!(parse_unverified_redeem_request(&cfg, &rreq), Some(expected_nf));
+    assert_eq!(parse_unverified_redeem_request(&cfg, &rreq[..request_bytes - 1]), None);
+    assert_eq!(parse_unverified_redeem_request(&cfg, &vec![0u8; request_bytes + 1]), None);
+    assert_eq!(finalize_redeem(&cfg, &rreq, &cd), Some(expected_nf));
 
     // Malformed redeem request lengths.
-    assert_eq!(finalize_redeem(&cfg, &[], &cd), Err(Error::InvalidRequest));
-    assert_eq!(finalize_redeem(&cfg, &rreq[..request_bytes - 1], &cd), Err(Error::InvalidRequest));
+    assert_eq!(finalize_redeem(&cfg, &[], &cd), None);
+    assert_eq!(finalize_redeem(&cfg, &rreq[..request_bytes - 1], &cd), None);
     let mut too_long = rreq.clone();
     too_long.push(0);
-    assert_eq!(finalize_redeem(&cfg, &too_long, &cd), Err(Error::InvalidRequest));
+    assert_eq!(finalize_redeem(&cfg, &too_long, &cd), None);
 
     // Wrong contexts, challenge digest, or anchor set (including reordered keys).
-    assert_eq!(finalize_redeem(&cfg_wrong_iss, &rreq, &cd), Err(Error::InvalidRequest));
-    assert_eq!(finalize_redeem(&cfg_wrong_red, &rreq, &cd), Err(Error::InvalidRequest));
-    assert_eq!(finalize_redeem(&cfg, &rreq, &wrong_cd), Err(Error::InvalidRequest));
-    assert_eq!(finalize_redeem(&cfg_other_anchors, &rreq, &cd), Err(Error::InvalidRequest));
-    assert_eq!(finalize_redeem(&cfg_reordered, &rreq, &cd), Err(Error::InvalidRequest));
+    assert_eq!(finalize_redeem(&cfg_wrong_iss, &rreq, &cd), None);
+    assert_eq!(finalize_redeem(&cfg_wrong_red, &rreq, &cd), None);
+    assert_eq!(finalize_redeem(&cfg, &rreq, &wrong_cd), None);
+    assert_eq!(finalize_redeem(&cfg_other_anchors, &rreq, &cd), None);
+    assert_eq!(finalize_redeem(&cfg_reordered, &rreq, &cd), None);
 
     // Nullifier and proof byte tampering.
     for pos in [0, NF_BYTES - 1, NF_BYTES, NF_BYTES + (request_bytes - NF_BYTES) / 2, request_bytes - 1] {
         let mut tampered = rreq.clone();
         tampered[pos] ^= 1;
         if pos >= NF_BYTES {
-            assert_eq!(parse_unverified_redeem_request(&cfg, &tampered), Ok(expected_nf));
+            assert_eq!(parse_unverified_redeem_request(&cfg, &tampered), Some(expected_nf));
         }
-        assert_eq!(finalize_redeem(&cfg, &tampered, &cd), Err(Error::InvalidRequest), "tampered redeem byte {pos}");
+        assert_eq!(finalize_redeem(&cfg, &tampered, &cd), None, "tampered redeem byte {pos}");
     }
 }
 
@@ -440,7 +443,7 @@ fn test_fixture() -> (Vec<SecretKey>, Context, Context, ChallengeDigest, Token) 
     let sks: Vec<SecretKey> = (0..3).map(|u| SecretKey::new(&filled(0x60 + u))).collect();
     let (pending, req) = issue::issue_request_with_seed(&ctx_iss, &filled(0x44));
     let resp = issue_response(&sks[1], &req, &ctx_iss).unwrap();
-    let token = pending.finalize_issue(sks[1].public_key(), &resp).unwrap();
+    let token = pending.finalize_issue(sks[1].public_key(), &ctx_iss, &resp).unwrap();
     (sks, ctx_iss, ctx_red, cd, token)
 }
 
@@ -473,12 +476,12 @@ fn multishow_wrong_max_shows_fails() {
     let cfg3 = RedeemConfig::new(&anchors, ctx_iss, ctx_red, 3).unwrap();
 
     let req = token.redeem_request_with_seed(&cfg3, &cd, 0, &filled(0x55)).unwrap();
-    assert!(finalize_redeem(&cfg3, &req, &cd).is_ok());
+    assert!(finalize_redeem(&cfg3, &req, &cd).is_some());
     for wrong_max in [1, 2, 4, 256, ShowCount::MAX] {
         let wrong_cfg = RedeemConfig::new(&anchors, ctx_iss, ctx_red, wrong_max).unwrap();
         assert_eq!(
             finalize_redeem(&wrong_cfg, &req, &cd),
-            Err(Error::InvalidRequest),
+            None,
             "verifier with max_shows={wrong_max} must reject proof for max_shows=3"
         );
     }
@@ -491,7 +494,7 @@ fn multishow_invalid_counts_rejected() {
     let seed = filled(0x66);
 
     // max_shows == 0 rejected at RedeemConfig construction.
-    assert_eq!(RedeemConfig::new(&anchors, ctx_iss, ctx_red, 0).err(), Some(Error::ZeroMaxShows));
+    assert!(RedeemConfig::new(&anchors, ctx_iss, ctx_red, 0).is_none());
 
     // show_index >= max_shows rejected on prover.
     for (show_index, max_shows) in [(1, 1), (3, 3), (5, 3), (256, 256), (ShowCount::MAX, ShowCount::MAX)] {
@@ -524,7 +527,7 @@ fn multishow_boundaries() {
         let cfg = RedeemConfig::new(&anchors, ctx_iss, ctx_red, max_shows).unwrap();
         let req = token.redeem_request_with_seed(&cfg, &cd, show_index, &filled(idx as u8)).unwrap();
         let nf = finalize_redeem(&cfg, &req, &cd)
-            .unwrap_or_else(|_| panic!("boundary show_index={show_index}, max_shows={max_shows} must verify"));
+            .unwrap_or_else(|| panic!("boundary show_index={show_index}, max_shows={max_shows} must verify"));
         assert_eq!(nf, derive(&token.nf_key, &ctx_red, show_index));
     }
 }
@@ -719,35 +722,28 @@ fn serialization_roundtrip_and_validation() {
     let (pending, req) = issue::issue_request_with_seed(&ctx_iss, &[0x55; SEED_BYTES]);
     assert_eq!(format!("{pending:?}"), "PendingToken { .. }");
     let pending_bytes = pending.to_bytes();
-    assert_eq!(
-        PendingToken::from_bytes(&pending_bytes[..PENDING_TOKEN_BYTES - 1], &ctx_iss).unwrap_err(),
-        Error::InvalidEncoding
-    );
-    assert_eq!(
-        PendingToken::from_bytes(&[0u8; PENDING_TOKEN_BYTES + 1], &ctx_iss).unwrap_err(),
-        Error::InvalidEncoding
-    );
-    let pending2 = PendingToken::from_bytes(&pending_bytes, &ctx_iss).unwrap();
+    assert!(PendingToken::from_bytes(&pending_bytes[..PENDING_TOKEN_BYTES - 1]).is_none());
+    assert!(PendingToken::from_bytes(&[0u8; PENDING_TOKEN_BYTES + 1]).is_none());
+    let pending2 = PendingToken::from_bytes(&pending_bytes).unwrap();
     assert_eq!(pending2.to_bytes(), pending_bytes);
 
     let resp = issue_response(&sk, &req, &ctx_iss).unwrap();
-    // Deserializing with the wrong ctx_iss or flipping any field recomputes a different commitment.
-    let bad_ctx_pending = PendingToken::from_bytes(&pending_bytes, &wrong_ctx).unwrap();
-    assert_eq!(bad_ctx_pending.finalize_issue(pk, &resp).unwrap_err().1, Error::InvalidResponse);
+    // Finalizing with the wrong ctx_iss or flipping any field recomputes a different commitment.
+    let bad_ctx_pending = PendingToken::from_bytes(&pending_bytes).unwrap();
+    assert!(bad_ctx_pending.finalize_issue(pk, &wrong_ctx, &resp).is_err());
     for off in [0, NF_KEY_BYTES] {
         let mut tampered = pending_bytes;
         tampered[off] ^= 1;
-        let bad_pending = PendingToken::from_bytes(&tampered, &ctx_iss).unwrap();
-        let (_, err) = bad_pending.finalize_issue(pk, &resp).unwrap_err();
-        assert_eq!(err, Error::InvalidResponse);
+        let bad_pending = PendingToken::from_bytes(&tampered).unwrap();
+        assert!(bad_pending.finalize_issue(pk, &ctx_iss, &resp).is_err());
     }
-    let token = pending2.finalize_issue(pk, &resp).unwrap();
+    let token = pending2.finalize_issue(pk, &ctx_iss, &resp).unwrap();
     assert_eq!(format!("{token:?}"), "Token { .. }");
 
     // Token roundtrip and length checks.
     let token_bytes = token.to_bytes();
-    assert_eq!(Token::from_bytes(&token_bytes[..TOKEN_BYTES - 1]).unwrap_err(), Error::InvalidEncoding);
-    assert_eq!(Token::from_bytes(&[0u8; TOKEN_BYTES + 1]).unwrap_err(), Error::InvalidEncoding);
+    assert!(Token::from_bytes(&token_bytes[..TOKEN_BYTES - 1]).is_none());
+    assert!(Token::from_bytes(&[0u8; TOKEN_BYTES + 1]).is_none());
     let token2 = Token::from_bytes(&token_bytes).unwrap();
     assert_eq!(token2.to_bytes(), token_bytes);
 
