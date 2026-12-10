@@ -19,9 +19,11 @@
 //!   redemption also hides the issuer among an anonymity set.
 //! - [`act`]: [VOLE-ACT], an anonymous credit token. The token carries a balance across spends,
 //!   which the issuer updates without learning it.
+//! - [`blind_sign`]: The [PoMFRIT] blind signature.
 //!
 //! [UOV]: https://csrc.nist.gov/csrc/media/Projects/pqc-dig-sig/documents/UOV_Specification_R3.pdf
 //! [FAEST]: https://faest.info
+//! [PoMFRIT]: https://ia.cr/2026/109
 //! [VOLE-IHAT]: https://moderation-of-unlinkable-endorsements.github.io/internet-drafts/draft-authors-mole-vole-ihat.html
 //! [VOLE-ACT]: https://moderation-of-unlinkable-endorsements.github.io/internet-drafts/draft-authors-mole-vole-act.html
 
@@ -30,6 +32,7 @@
 compile_error!("vole-mole requires a little-endian target");
 
 pub mod act;
+pub mod blind_sign;
 mod circuit;
 pub mod ihat;
 #[cfg(test)]
