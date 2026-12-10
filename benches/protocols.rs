@@ -14,7 +14,7 @@
 
 //! Benchmarks mirroring tests/ihat/bench_ihat.cpp and tests/act/bench_act.cpp.
 
-use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
+use criterion::{BatchSize, BenchmarkId, Criterion, criterion_group, criterion_main};
 use getrandom::{SysRng, rand_core::UnwrapErr};
 use std::hint::black_box;
 use std::time::Duration;
@@ -89,11 +89,23 @@ fn bench_act(c: &mut Criterion) {
         b.iter(|| black_box(token.spend_request(pk, D, &ctx_iss, &cd, &mut rng).unwrap()))
     });
     let (pend, sreq) = token.spend_request(pk, D, &ctx_iss, &cd, &mut rng).unwrap();
-    g.bench_function("SpendResponse", |b| {
-        b.iter(|| black_box(act::spend_response(&sk, &sreq, &ctx_iss, &cd, 0).unwrap()))
+    g.bench_function("VerifySpend", |b| b.iter(|| black_box(act::verify_spend(&sk, &sreq, &ctx_iss, &cd).unwrap())));
+    g.bench_function("IssueRefund", |b| {
+        b.iter_batched(
+            || act::verify_spend(&sk, &sreq, &ctx_iss, &cd).unwrap(),
+            |pending_refund| black_box(pending_refund.issue_refund(&sk, 0).unwrap()),
+            BatchSize::SmallInput,
+        )
     });
-    let sresp = act::spend_response(&sk, &sreq, &ctx_iss, &cd, 0).unwrap().response;
-    g.bench_function("FinalizeSpend", |b| b.iter(|| black_box(pend.finalize_spend(pk, &sresp).unwrap())));
+    let sresp = act::verify_spend(&sk, &sreq, &ctx_iss, &cd).unwrap().issue_refund(&sk, 0).unwrap();
+    let pend_bytes = pend.to_bytes();
+    g.bench_function("FinalizeSpend", |b| {
+        b.iter_batched(
+            || act::PendingSpend::from_bytes(&pend_bytes, &ctx_iss).unwrap(),
+            |p| black_box(p.finalize_spend(pk, &sresp).unwrap()),
+            BatchSize::SmallInput,
+        )
+    });
     g.finish();
 }
 
