@@ -109,7 +109,6 @@ pub const EMBED_BASIS: [Block; 8] = {
     out
 };
 
-#[cfg(test)]
 static EMBED8: [Block; 256] = {
     let mut t = [0u128; 256];
     let mut b: usize = 1;
@@ -129,7 +128,8 @@ static EMBED8: [Block; 256] = {
 };
 
 /// Embed a GF(256) element into GF(2^128).
-#[cfg(test)]
+///
+/// This indexes a table with `b`, so `b` must be public.
 pub fn embed8(b: u8) -> Block {
     EMBED8[b as usize]
 }

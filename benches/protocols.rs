@@ -12,13 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Benchmarks mirroring tests/ihat/bench_ihat.cpp and tests/act/bench_act.cpp.
-
-use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
+use criterion::{BatchSize, BenchmarkId, Criterion, criterion_group, criterion_main};
 use getrandom::{SysRng, rand_core::UnwrapErr};
 use std::hint::black_box;
 use std::time::Duration;
-use vole_mole::{act, ihat};
+use vole_mole::{act, blind_sign, ihat};
 
 fn filled<const N: usize>(start: u8) -> [u8; N] {
     core::array::from_fn(|i| start.wrapping_add(i as u8))
@@ -92,5 +90,41 @@ fn bench_act(c: &mut Criterion) {
     g.finish();
 }
 
-criterion_group!(benches, bench_ihat, bench_act);
+fn bench_blind_sign(c: &mut Criterion) {
+    let sk = blind_sign::SecretKey::new(&filled(0x60));
+    let pk = sk.public_key();
+    let msg = [0x10; 32];
+
+    let mut rng = UnwrapErr(SysRng);
+    let mut g = c.benchmark_group("blind_sign");
+    g.sample_size(30).measurement_time(Duration::from_secs(3));
+
+    g.bench_function("IssueRequest", |b| b.iter(|| black_box(blind_sign::issue_request(pk, &msg, &mut rng))));
+    let (pending, req) = blind_sign::issue_request(pk, &msg, &mut rng);
+    g.bench_function("IssueResponse", |b| b.iter(|| black_box(blind_sign::issue_response(&sk, &req).unwrap())));
+    let resp = blind_sign::issue_response(&sk, &req).unwrap();
+    let pending_bytes = pending.to_bytes();
+    g.bench_function("FinalizeIssue", |b| {
+        b.iter_batched(
+            || {
+                let (p, req) = blind_sign::issue_request(pk, &msg, &mut rng);
+                (p, blind_sign::issue_response(&sk, &req).unwrap())
+            },
+            |(p, resp)| black_box(p.finalize_issue(pk, &resp).unwrap()),
+            BatchSize::SmallInput,
+        )
+    });
+    g.bench_function("FinalizeIssueFromBytes", |b| {
+        b.iter_batched(
+            || blind_sign::PendingBlindSignature::from_bytes(&pending_bytes).unwrap(),
+            |p| black_box(p.finalize_issue(pk, &resp).unwrap()),
+            BatchSize::SmallInput,
+        )
+    });
+    let sig = pending.finalize_issue(pk, &resp).unwrap();
+    g.bench_function("Verify", |b| b.iter(|| black_box(blind_sign::verify(pk, &msg, &sig)).unwrap()));
+    g.finish();
+}
+
+criterion_group!(benches, bench_ihat, bench_act, bench_blind_sign);
 criterion_main!(benches);
