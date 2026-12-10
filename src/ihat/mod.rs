@@ -445,8 +445,7 @@ impl<'a> RedeemConfig<'a> {
 
 /// Client state while awaiting the Anchor's issue response.
 ///
-/// This type intentionally does not implement `Clone` to discourage finalizing the same pending
-/// token more than once.
+/// Discard the pending token once [`PendingToken::finalize_issue`] succeeds.
 pub struct PendingToken {
     nf_key: NfKey,
     r: Opening,

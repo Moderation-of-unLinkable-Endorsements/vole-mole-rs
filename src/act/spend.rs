@@ -266,60 +266,57 @@ impl Token {
     }
 }
 
-/// Parse the unverified nullifier and spend amount `(nf, d)` from a spend request without running
-/// proof verification.
+/// Verify a spend request with the Issuer's secret key: check the spend proof for the
+/// corresponding public key and the issuance context. On success, returns the [`PendingRefund`]
+/// holding the nullifier of the spent token, the number of credits spent, and the state needed to
+/// respond with [`PendingRefund::issue_refund`].
 ///
-/// This lets an Issuer check that `d` matches the expected price (including rejecting `d == 0`,
-/// which otherwise satisfies the spend circuit) and do a read-only lookup in its spent-nullifier
-/// store before paying for VOLEitH verification and UOV signing in [`spend_response`].
+/// Returns [`Error::InvalidRequest`] if the request has the wrong length or its proof doesn't
+/// verify.
 ///
-/// **Warning:** This function does not verify the spend proof. Reading the spent-nullifier store
-/// before verification is OK, but wait to write/record the nullifier until [`spend_response`]
-/// succeeds. Writing before verification lets unauthenticated requests DoS the double-spend store
-/// or poison valid nullifiers.
+/// Note that `d == 0` satisfies the spend circuit; callers must enforce `d > 0` or
+/// `d == expected_price` as required by the application.
 ///
-/// Returns [`Error::InvalidRequest`] if `request.len() != SPEND_REQUEST_BYTES`.
-pub fn parse_unverified_spend_request(request: &[u8]) -> Result<(Nullifier, Credits), Error> {
+/// It's the caller's responsibility to check that the number of credits spent is what it expects,
+/// to record the nullifier of every token spent under this key and issuance context, and to reject
+/// a request whose nullifier it has already recorded. Records must be kept for as long as tokens
+/// for this key and issuance context are accepted. The nullifier may be recorded once this
+/// function succeeds, before calling [`PendingRefund::issue_refund`].
+pub fn verify_spend(sk: &SecretKey, request: &[u8], ctx_iss: &Context) -> Result<PendingRefund, Error> {
     if request.len() != SPEND_REQUEST_BYTES {
         return Err(Error::InvalidRequest);
     }
     let nf: Nullifier = request[..NF_BYTES].try_into().unwrap();
     let d = u64::from_le_bytes(request[REQ_OFF_D..REQ_OFF_C_NEXT].try_into().unwrap());
-    Ok((nf, d))
-}
-
-/// Respond to a spend request with the Issuer's secret key: verify the spend proof for the
-/// corresponding public key and the issuance context, and sign the updated state with the given
-/// refund. Returns the response, the nullifier of the spent token, and the number of credits spent.
-///
-/// Returns [`Error::InvalidRequest`] if the request has the wrong length or its proof doesn't
-/// verify, and [`Error::SigningFailed`] if signature derivation fails.
-///
-/// Note that `d == 0` satisfies the spend circuit; callers must enforce `d > 0` or
-/// `d == expected_price` as required by the application. Call [`parse_unverified_spend_request`]
-/// beforehand to check `d` and reject already-spent nullifiers before verifying the proof.
-///
-/// It's the caller's responsibility to check that the number of credits spent is what it expects,
-/// to record the nullifier of every token spent under this key and issuance context, and to reject
-/// a request whose nullifier it has already recorded. Records must be kept for as long as tokens
-/// for this key and issuance context are accepted.
-pub fn spend_response(
-    sk: &SecretKey,
-    request: &[u8],
-    ctx_iss: &Context,
-    refund: Credits,
-) -> Result<SpendResponseResult, Error> {
-    let (nf, d) = parse_unverified_spend_request(request)?;
     let c_next: Commitment = request[REQ_OFF_C_NEXT..REQ_OFF_PROOF].try_into().unwrap();
     let rel = SpendRelation { pk: sk.public_key().uov(), nf, d, c_next, ctx_iss: *ctx_iss };
     if !voleith::verify(&rel, &request[REQ_OFF_PROOF..]) {
         return Err(Error::InvalidRequest);
     }
-    let s = sk.derive_preimage(&tag(&c_next, refund)).map_err(|_| Error::SigningFailed)?;
-    let mut response = [0u8; SPEND_RESPONSE_BYTES];
-    response[..CREDIT_BYTES].copy_from_slice(&refund.to_le_bytes());
-    response[CREDIT_BYTES..].copy_from_slice(&s);
-    Ok(SpendResponseResult { response, nf, d })
+    let pk_digest = *sk.public_key().uov().digest();
+    Ok(PendingRefund { nf, d, c_next, pk_digest })
+}
+
+impl PendingRefund {
+    /// Respond to the verified spend request with the Issuer's secret key: sign the updated state
+    /// with the given refund. Returns the response to send to the Client.
+    ///
+    /// Issue at most one refund per spend: once a response has been sent, don't call this method
+    /// again, as the Client could then choose between responses with different refunds.
+    ///
+    /// Returns [`Error::WrongIssuer`] if `sk` isn't the key that [`verify_spend`] verified the spend
+    /// with (for example after a key rotation), and [`Error::SigningFailed`] if signature derivation
+    /// fails.
+    pub fn issue_refund(&self, sk: &SecretKey, refund: Credits) -> Result<SpendResponse, Error> {
+        if *sk.public_key().uov().digest() != self.pk_digest {
+            return Err(Error::WrongIssuer);
+        }
+        let s = sk.derive_preimage(&tag(&self.c_next, refund)).map_err(|_| Error::SigningFailed)?;
+        let mut response = [0u8; SPEND_RESPONSE_BYTES];
+        response[..CREDIT_BYTES].copy_from_slice(&refund.to_le_bytes());
+        response[CREDIT_BYTES..].copy_from_slice(&s);
+        Ok(response)
+    }
 }
 
 impl PendingSpend {
