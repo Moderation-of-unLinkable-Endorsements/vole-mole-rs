@@ -87,6 +87,7 @@ pub(super) struct SpendRelation<'a> {
     d: Credits,
     c_next: Commitment,
     ctx_iss: Context,
+    challenge_digest: ChallengeDigest,
 }
 
 impl Relation for SpendRelation<'_> {
@@ -105,7 +106,8 @@ impl Relation for SpendRelation<'_> {
             .update(&self.nf)
             .update(&self.d.to_le_bytes())
             .update(&self.c_next)
-            .update(&self.ctx_iss);
+            .update(&self.ctx_iss)
+            .update(&self.challenge_digest);
     }
 
     fn constraints<Q: Qs>(&self, q: &mut Q, chal2: &[u8; QS_CHALLENGE_BYTES]) {
@@ -204,8 +206,9 @@ const REQ_OFF_PROOF: usize = REQ_OFF_C_NEXT + COMMITMENT_BYTES;
 
 impl Token {
     /// Generate a request to spend `d` of the token's credits, where the token was issued by the
-    /// Issuer with public key `pk` for the issuance context. Returns the pending spend and the
-    /// request to send to the Issuer.
+    /// Issuer with public key `pk` for the issuance context. `challenge_digest` binds the
+    /// challenge that triggered the spend to the proof; [`spend_response`] must be called with
+    /// the same digest. Returns the pending spend and the request to send to the Issuer.
     ///
     /// The request reveals the token's nullifier, so once a request has been sent the token must
     /// not be used for another spend request; doing so links the requests and will be rejected
@@ -225,11 +228,12 @@ impl Token {
         pk: &PublicKey,
         d: Credits,
         ctx_iss: &Context,
+        challenge_digest: &ChallengeDigest,
         rng: &mut (impl CryptoRng + ?Sized),
     ) -> Result<(PendingSpend, Vec<u8>), Error> {
         let mut seed = [0u8; SEED_BYTES];
         rng.fill_bytes(&mut seed);
-        self.spend_request_with_seed(pk, d, ctx_iss, &seed)
+        self.spend_request_with_seed(pk, d, ctx_iss, challenge_digest, &seed)
     }
 
     pub(super) fn spend_request_with_seed(
@@ -237,6 +241,7 @@ impl Token {
         pk: &PublicKey,
         d: Credits,
         ctx_iss: &Context,
+        challenge_digest: &ChallengeDigest,
         seed: &Seed,
     ) -> Result<(PendingSpend, Vec<u8>), Error> {
         if !bool::from(pk.uov().eval(&self.s).ct_eq(&tag(&commit(&self.nf, ctx_iss, self.t, &self.r), self.x))) {
@@ -254,7 +259,14 @@ impl Token {
         let c_next = commit(&nf_next, ctx_iss, t_next, &r_next);
         let st = SpendState { nf: self.nf, t: self.t, r: self.r, x: self.x, s: self.s, nf_next, t_next, r_next };
         let w = encode_spend_witness(&st, d, ctx_iss);
-        let rel = SpendRelation { pk: pk.uov(), nf: self.nf, d, c_next, ctx_iss: *ctx_iss };
+        let rel = SpendRelation {
+            pk: pk.uov(),
+            nf: self.nf,
+            d,
+            c_next,
+            ctx_iss: *ctx_iss,
+            challenge_digest: *challenge_digest,
+        };
         let proof = voleith::prove(&rel, &w, &rho);
 
         let mut req = Vec::with_capacity(SPEND_REQUEST_BYTES);
@@ -289,11 +301,13 @@ pub fn parse_unverified_spend_request(request: &[u8]) -> Result<(Nullifier, Cred
 }
 
 /// Respond to a spend request with the Issuer's secret key: verify the spend proof for the
-/// corresponding public key and the issuance context, and sign the updated state with the given
-/// refund. Returns the response, the nullifier of the spent token, and the number of credits spent.
+/// corresponding public key, issuance context, and challenge digest, and sign the updated state
+/// with the given refund. Returns the response, the nullifier of the spent token, and the number
+/// of credits spent.
 ///
 /// Returns [`Error::InvalidRequest`] if the request has the wrong length or its proof doesn't
-/// verify, and [`Error::SigningFailed`] if signature derivation fails.
+/// verify (including if `ctx_iss` or `challenge_digest` doesn't match), and
+/// [`Error::SigningFailed`] if signature derivation fails.
 ///
 /// Note that `d == 0` satisfies the spend circuit; callers must enforce `d > 0` or
 /// `d == expected_price` as required by the application. Call [`parse_unverified_spend_request`]
@@ -307,11 +321,19 @@ pub fn spend_response(
     sk: &SecretKey,
     request: &[u8],
     ctx_iss: &Context,
+    challenge_digest: &ChallengeDigest,
     refund: Credits,
 ) -> Result<SpendResponseResult, Error> {
     let (nf, d) = parse_unverified_spend_request(request)?;
     let c_next: Commitment = request[REQ_OFF_C_NEXT..REQ_OFF_PROOF].try_into().unwrap();
-    let rel = SpendRelation { pk: sk.public_key().uov(), nf, d, c_next, ctx_iss: *ctx_iss };
+    let rel = SpendRelation {
+        pk: sk.public_key().uov(),
+        nf,
+        d,
+        c_next,
+        ctx_iss: *ctx_iss,
+        challenge_digest: *challenge_digest,
+    };
     if !voleith::verify(&rel, &request[REQ_OFF_PROOF..]) {
         return Err(Error::InvalidRequest);
     }

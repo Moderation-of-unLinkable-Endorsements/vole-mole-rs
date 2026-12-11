@@ -68,6 +68,7 @@ fn bench_act(c: &mut Criterion) {
     const T_INIT: u64 = 1000;
     const D: u64 = 1;
     let ctx_iss: act::Context = filled(0x10);
+    let cd: act::ChallengeDigest = filled(0x70);
     let sk = act::SecretKey::new(&filled(0x60));
     let pk = sk.public_key();
 
@@ -84,10 +85,14 @@ fn bench_act(c: &mut Criterion) {
     g.bench_function("FinalizeIssue", |b| b.iter(|| black_box(pending.finalize_issue(pk, &resp).unwrap())));
 
     let token = pending.finalize_issue(pk, &resp).unwrap();
-    g.bench_function("SpendRequest", |b| b.iter(|| black_box(token.spend_request(pk, D, &ctx_iss, &mut rng).unwrap())));
-    let (pend, sreq) = token.spend_request(pk, D, &ctx_iss, &mut rng).unwrap();
-    g.bench_function("SpendResponse", |b| b.iter(|| black_box(act::spend_response(&sk, &sreq, &ctx_iss, 0).unwrap())));
-    let sresp = act::spend_response(&sk, &sreq, &ctx_iss, 0).unwrap().response;
+    g.bench_function("SpendRequest", |b| {
+        b.iter(|| black_box(token.spend_request(pk, D, &ctx_iss, &cd, &mut rng).unwrap()))
+    });
+    let (pend, sreq) = token.spend_request(pk, D, &ctx_iss, &cd, &mut rng).unwrap();
+    g.bench_function("SpendResponse", |b| {
+        b.iter(|| black_box(act::spend_response(&sk, &sreq, &ctx_iss, &cd, 0).unwrap()))
+    });
+    let sresp = act::spend_response(&sk, &sreq, &ctx_iss, &cd, 0).unwrap().response;
     g.bench_function("FinalizeSpend", |b| b.iter(|| black_box(pend.finalize_spend(pk, &sresp).unwrap())));
     g.finish();
 }

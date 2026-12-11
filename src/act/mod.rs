@@ -21,7 +21,8 @@
 //!
 //! Tokens are bound to an issuance context `ctx_iss`, for example to limit the epoch in which they
 //! were issued. Contexts are application-defined 16-byte values that the parties agree on out of
-//! band.
+//! band. Each spend is also bound to a 32-byte `challenge_digest` (e.g., the hash of a request or
+//! spend challenge) so a spend proof cannot be substituted against a different challenge.
 //!
 //! # Example
 //!
@@ -53,14 +54,16 @@
 //!
 //! // Spend.
 //! //
+//! // Client and Issuer agree on the digest of the challenge that triggered the spend.
+//! let challenge_digest = [1; act::CHALLENGE_DIGEST_BYTES];
 //! // Client: Request to spend 30 credits.
-//! let (pending, request) = token.spend_request(pk, 30, &ctx_iss, &mut rng).unwrap();
+//! let (pending, request) = token.spend_request(pk, 30, &ctx_iss, &challenge_digest, &mut rng).unwrap();
 //! // Issuer: Inspect the unverified nullifier and spend amount before verifying the proof, then
 //! // accept a valid spend of the expected price, record the nullifier, and refund 5 credits.
 //! let (nf, d) = act::parse_unverified_spend_request(&request).expect("valid request length");
 //! assert_eq!(d, 30);
 //! assert!(!spent.contains(&nf));
-//! let result = act::spend_response(&sk, &request, &ctx_iss, 5).expect("valid request");
+//! let result = act::spend_response(&sk, &request, &ctx_iss, &challenge_digest, 5).expect("valid request");
 //! assert_eq!(result.d, 30);
 //! assert!(spent.insert(result.nf));
 //! // Client: Finalize the spend and keep the change token.
@@ -104,12 +107,14 @@ const CREDIT_BYTES: usize = 8;
 const CREDIT_BITS: usize = 64;
 pub const NF_BYTES: usize = 24;
 pub const CTX_BYTES: usize = 16;
+pub const CHALLENGE_DIGEST_BYTES: usize = 32;
 const COMMITMENT_BYTES: usize = 32;
 const SEED_BYTES: usize = 32;
 const R_BYTES: usize = 16;
 
 pub type Nullifier = [u8; NF_BYTES];
 pub type Context = [u8; CTX_BYTES];
+pub type ChallengeDigest = [u8; CHALLENGE_DIGEST_BYTES];
 type Seed = [u8; SEED_BYTES];
 type Commitment = [u8; COMMITMENT_BYTES];
 /// Length of an issue response.
