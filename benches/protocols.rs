@@ -75,12 +75,12 @@ fn bench_act(c: &mut Criterion) {
     let mut g = c.benchmark_group("act");
     g.sample_size(30).measurement_time(Duration::from_secs(3));
 
-    g.bench_function("IssueRequest", |b| b.iter(|| black_box(act::issue_request(T_INIT, &ctx_iss, &mut rng).unwrap())));
-    let (pending, req) = act::issue_request(T_INIT, &ctx_iss, &mut rng).unwrap();
+    g.bench_function("IssueRequest", |b| b.iter(|| black_box(act::issue_request(&ctx_iss, &mut rng))));
+    let (pending, req) = act::issue_request(&ctx_iss, &mut rng);
     g.bench_function("IssueResponse", |b| {
-        b.iter(|| black_box(act::issue_response(&sk, &req, T_INIT, &ctx_iss).unwrap()))
+        b.iter(|| black_box(act::issue_response(&sk, &req, &ctx_iss, T_INIT).unwrap()))
     });
-    let resp = act::issue_response(&sk, &req, T_INIT, &ctx_iss).unwrap();
+    let resp = act::issue_response(&sk, &req, &ctx_iss, T_INIT).unwrap();
     g.bench_function("FinalizeIssue", |b| b.iter(|| black_box(pending.finalize_issue(pk, &resp).unwrap())));
 
     let token = pending.finalize_issue(pk, &resp).unwrap();
