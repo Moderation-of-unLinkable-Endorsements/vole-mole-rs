@@ -57,30 +57,26 @@
 //! //
 //! // Client: Request to spend 30 credits.
 //! let (pending, request) = token.spend_request(pk, 30, &ctx_iss, &mut rng).unwrap();
-//! // Issuer: Inspect the unverified nullifier and spend amount before verifying the proof, then
-//! // accept a valid spend of the expected price, record the nullifier, and refund 5 credits.
-//! let (nf, d) = act::parse_unverified_spend_request(&request).expect("valid request length");
-//! assert_eq!(d, 30);
-//! assert!(!spent.contains(&nf));
-//! let result = act::spend_response(&sk, &request, &ctx_iss, 5).expect("valid request");
-//! assert_eq!(result.d, 30);
-//! assert!(spent.insert(result.nf));
+//! // Issuer: Accept a valid spend of the expected price, record the nullifier, and refund 5
+//! // credits.
+//! let pending_refund = act::verify_spend(&sk, &request, &ctx_iss).expect("valid request");
+//! assert_eq!(pending_refund.spent(), 30);
+//! assert!(spent.insert(*pending_refund.nf()));
+//! let response = pending_refund.issue_refund(&sk, 5).unwrap();
 //! // Client: Finalize the spend and keep the change token.
-//! let token = pending.finalize_spend(pk, &result.response).unwrap();
+//! let token = pending.finalize_spend(pk, &response).unwrap();
 //! assert_eq!(token.balance(), Some(75));
 //!
-//! // A replayed request has the same nullifier, so the Issuer rejects it before verifying.
-//! let (nf, _) = act::parse_unverified_spend_request(&request).unwrap();
-//! assert!(spent.contains(&nf));
+//! // A replayed request has the same nullifier, so the Issuer rejects it.
+//! let pending_refund = act::verify_spend(&sk, &request, &ctx_iss).unwrap();
+//! assert!(spent.contains(pending_refund.nf()));
 //! ```
 
 mod issue;
 mod spend;
 
 pub use issue::{ISSUE_PROOF_BYTES, ISSUE_REQUEST_BYTES, issue_request, issue_response};
-pub use spend::{
-    SPEND_PROOF_BYTES, SPEND_REQUEST_BYTES, SPEND_RESPONSE_BYTES, parse_unverified_spend_request, spend_response,
-};
+pub use spend::{SPEND_PROOF_BYTES, SPEND_REQUEST_BYTES, SPEND_RESPONSE_BYTES, verify_spend};
 
 use crate::circuit::keccak800::{
     self, COMMITTED_STATES_BYTES, InputMap, OUTPUT_DEGREE, State, input_map, qs_byte, qs_input, qs_keccak,
@@ -223,7 +219,8 @@ fn expand_seed(dst: &[u8], seed: &Seed) -> (Nullifier, Opening, ProveSeed) {
 /// exceed `Credits::MAX`, in which case [`Token::balance`] returns `None` and the change of a
 /// spend must be at most `Credits::MAX`.)
 ///
-/// This type intentionally does not implement `Clone` because each token can only be spent once.
+/// Each token can only be spent once: after sending a spend request, keep the token only as long
+/// as needed to retry sending the same request (see [`Token::spend_request`]).
 pub struct Token {
     nf: Nullifier,
     t: Credits,
@@ -240,8 +237,8 @@ impl core::fmt::Debug for Token {
 
 /// Client state while awaiting the Issuer's issue response.
 ///
-/// This type intentionally does not implement `Clone` to discourage finalizing the same pending
-/// token more than once.
+/// Discard the pending token once [`PendingToken::finalize_issue`] succeeds. Finalizing it again
+/// would produce a duplicate copy of a one-shot [`Token`].
 pub struct PendingToken {
     nf: Nullifier,
     r: Opening,
@@ -257,8 +254,8 @@ impl core::fmt::Debug for PendingToken {
 
 /// Client state while awaiting the Issuer's spend response.
 ///
-/// This type intentionally does not implement `Clone` to discourage finalizing the same pending
-/// spend more than once.
+/// Discard the pending spend once [`PendingSpend::finalize_spend`] succeeds. Finalizing it again
+/// would produce a duplicate copy of a one-shot [`Token`].
 pub struct PendingSpend {
     nf: Nullifier,
     t: Credits,
@@ -272,15 +269,28 @@ impl core::fmt::Debug for PendingSpend {
     }
 }
 
-/// The result of [`spend_response`] for a valid spend request.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SpendResponseResult {
-    /// The response to send to the Client.
-    pub response: SpendResponse,
+/// Issuer state for a spend request whose proof [`verify_spend`] has verified, awaiting
+/// [`PendingRefund::issue_refund`].
+///
+/// Issue at most one refund per spend (see [`PendingRefund::issue_refund`]).
+#[derive(Debug, PartialEq, Eq)]
+pub struct PendingRefund {
+    nf: Nullifier,
+    d: Credits,
+    c_next: Commitment,
+    pk_digest: [u8; uov::PUBLIC_KEY_DIGEST_BYTES],
+}
+
+impl PendingRefund {
     /// The nullifier of the spent token.
-    pub nf: Nullifier,
+    pub fn nf(&self) -> &Nullifier {
+        &self.nf
+    }
+
     /// The number of credits spent.
-    pub d: Credits,
+    pub fn spent(&self) -> Credits {
+        self.d
+    }
 }
 
 impl Token {
