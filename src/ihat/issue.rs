@@ -60,7 +60,7 @@ pub(super) fn encode_issue_witness(nf_key: &NfKey, ctx_iss: &Context, r: &Openin
     w
 }
 
-pub const ISSUE_PROOF_BYTES: usize = voleith::proof_bytes::<IssueRelation>(ISSUE_WITNESS_BYTES);
+pub(super) const ISSUE_PROOF_BYTES: usize = voleith::proof_bytes::<IssueRelation>(ISSUE_WITNESS_BYTES);
 pub const ISSUE_REQUEST_BYTES: usize = M + ISSUE_PROOF_BYTES;
 const _: () = assert!(ISSUE_PROOF_BYTES == 6864);
 

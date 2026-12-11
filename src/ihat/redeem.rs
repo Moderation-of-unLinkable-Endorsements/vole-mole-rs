@@ -157,7 +157,7 @@ pub(super) fn encode_redeem_witness(
 }
 
 /// Length of a redemption proof for an Anchor Set of `num_anchors` Anchors.
-pub const fn redeem_proof_bytes(num_anchors: usize) -> usize {
+pub(super) const fn redeem_proof_bytes(num_anchors: usize) -> usize {
     voleith::proof_bytes::<RedeemRelation>(redeem_witness_bytes(num_anchors))
 }
 
