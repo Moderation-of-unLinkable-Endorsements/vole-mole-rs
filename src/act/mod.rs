@@ -27,7 +27,7 @@
 //!
 //! ```
 //! use std::collections::HashSet;
-//! use getrandom::{SysRng, rand_core::{Rng, UnwrapErr}};
+//! use getrandom::{SysRng, rand_core::UnwrapErr};
 //! use vole_mole::act;
 //!
 //! let mut rng = UnwrapErr(SysRng);
@@ -37,9 +37,7 @@
 //! // Setup: The Issuer generates a key pair and publishes its public key. It remembers the
 //! // nullifier of every token that's spent, for as long as it accepts tokens for this key and
 //! // issuance context.
-//! let mut sk_bytes = [0; act::SECRET_KEY_BYTES];
-//! rng.fill_bytes(&mut sk_bytes);
-//! let sk = act::SecretKey::new(&sk_bytes);
+//! let sk = act::SecretKey::generate(&mut rng);
 //! // Clients expand the published public key.
 //! let pk = &act::PublicKey::new(sk.public_key().as_bytes());
 //! let mut spent = HashSet::new();
