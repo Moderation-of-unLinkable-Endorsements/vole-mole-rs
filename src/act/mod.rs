@@ -77,10 +77,8 @@
 mod issue;
 mod spend;
 
-pub use issue::{ISSUE_PROOF_BYTES, ISSUE_REQUEST_BYTES, issue_request, issue_response};
-pub use spend::{
-    SPEND_PROOF_BYTES, SPEND_REQUEST_BYTES, SPEND_RESPONSE_BYTES, parse_unverified_spend_request, spend_response,
-};
+pub use issue::{ISSUE_REQUEST_BYTES, issue_request, issue_response};
+pub use spend::{SPEND_REQUEST_BYTES, SPEND_RESPONSE_BYTES, parse_unverified_spend_request, spend_response};
 
 use crate::circuit::keccak800::{
     self, COMMITTED_STATES_BYTES, InputMap, OUTPUT_DEGREE, State, input_map, qs_byte, qs_input, qs_keccak,
@@ -104,18 +102,18 @@ crate::keypair::define_keypair!("Issuer");
 
 pub const VERSION: u8 = 0;
 pub type Credits = u64;
-pub const CREDIT_BYTES: usize = 8;
+const CREDIT_BYTES: usize = 8;
 const CREDIT_BITS: usize = 64;
 pub const NF_BYTES: usize = 24;
 pub const CTX_BYTES: usize = 16;
-pub const COMMITMENT_BYTES: usize = 32;
-pub const SEED_BYTES: usize = 32;
+const COMMITMENT_BYTES: usize = 32;
+const SEED_BYTES: usize = 32;
 const R_BYTES: usize = 16;
 
 pub type Nullifier = [u8; NF_BYTES];
 pub type Context = [u8; CTX_BYTES];
-pub type Seed = [u8; SEED_BYTES];
-pub type Commitment = [u8; COMMITMENT_BYTES];
+type Seed = [u8; SEED_BYTES];
+type Commitment = [u8; COMMITMENT_BYTES];
 /// Length of an issue response.
 pub const ISSUE_RESPONSE_BYTES: usize = N;
 pub type IssueResponse = [u8; ISSUE_RESPONSE_BYTES];
@@ -195,13 +193,13 @@ fn tag_state(c: &Commitment, x: Credits) -> State {
 
 /// The commitment to a token's state: a prefix of Keccak-p[800, 12], the permutation of
 /// [MiniSHAKE](https://eprint.iacr.org/2026/2363), applied to the encoded state.
-pub(crate) fn commit(nf: &Nullifier, ctx_iss: &Context, t: Credits, r: &Opening) -> Commitment {
+fn commit(nf: &Nullifier, ctx_iss: &Context, t: Credits, r: &Opening) -> Commitment {
     keccak800::keccak_p800(com_state(nf, ctx_iss, t, r))[..COMMITMENT_BYTES].try_into().unwrap()
 }
 
 /// The UOV target signed for a commitment and refund: a prefix of Keccak-p[800, 12] (the
 /// MiniSHAKE permutation) applied to the encoded commitment and refund.
-pub(crate) fn tag(c: &Commitment, x: Credits) -> uov::Target {
+fn tag(c: &Commitment, x: Credits) -> uov::Target {
     keccak800::keccak_p800(tag_state(c, x))[..M].try_into().unwrap()
 }
 

@@ -99,8 +99,8 @@
 mod issue;
 mod redeem;
 
-pub use issue::{ISSUE_PROOF_BYTES, ISSUE_REQUEST_BYTES, issue_request, issue_response};
-pub use redeem::{finalize_redeem, parse_unverified_redeem_request, redeem_proof_bytes, redeem_request_bytes};
+pub use issue::{ISSUE_REQUEST_BYTES, issue_request, issue_response};
+pub use redeem::{finalize_redeem, parse_unverified_redeem_request, redeem_request_bytes};
 
 use crate::circuit::keccak800::{
     self, COMMITTED_STATES_BYTES, InputMap, OUTPUT_DEGREE, State, input_map, qs_byte, qs_input, qs_keccak,
@@ -131,14 +131,14 @@ const SHOW_INDEX_BITS: usize = 16;
 pub const NF_BYTES: usize = 24;
 pub const CTX_BYTES: usize = 16;
 pub const CHALLENGE_DIGEST_BYTES: usize = 32;
-pub const SEED_BYTES: usize = 32;
+const SEED_BYTES: usize = 32;
 const R_BYTES: usize = 16;
 const NF_KEY_BYTES: usize = 16;
 
 pub type Nullifier = [u8; NF_BYTES];
 pub type Context = [u8; CTX_BYTES];
 pub type ChallengeDigest = [u8; CHALLENGE_DIGEST_BYTES];
-pub type Seed = [u8; SEED_BYTES];
+type Seed = [u8; SEED_BYTES];
 /// Length of an issue response.
 pub const ISSUE_RESPONSE_BYTES: usize = N;
 pub type IssueResponse = [u8; ISSUE_RESPONSE_BYTES];
@@ -342,8 +342,8 @@ fn expand_redeem_seed(dst: &[u8], seed: &Seed) -> ProveSeed {
 /// Order is significant: the keys are hashed in order into the redemption proof transcript, so the
 /// Client and Moderator must construct their [`AnchorSet`] with keys in the exact same order.
 ///
-/// The redemption proof, and so its size, depends on the number of Anchors in the set (see
-/// [`redeem_proof_bytes`]).
+/// The redemption proof—and therefore the redemption request size (see [`redeem_request_bytes`])—depends
+/// on the number of Anchors in the set.
 #[derive(Clone)]
 pub struct AnchorSet<'a> {
     keys: Vec<&'a uov::PublicKey>,

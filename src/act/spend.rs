@@ -193,7 +193,7 @@ pub(super) fn encode_spend_witness(st: &SpendState, d: Credits, ctx_iss: &Contex
     w
 }
 
-pub const SPEND_PROOF_BYTES: usize = voleith::proof_bytes::<SpendRelation>(SPEND_WITNESS_BYTES);
+pub(super) const SPEND_PROOF_BYTES: usize = voleith::proof_bytes::<SpendRelation>(SPEND_WITNESS_BYTES);
 pub const SPEND_REQUEST_BYTES: usize = NF_BYTES + CREDIT_BYTES + COMMITMENT_BYTES + SPEND_PROOF_BYTES;
 pub const SPEND_RESPONSE_BYTES: usize = CREDIT_BYTES + N;
 const _: () = assert!(SPEND_PROOF_BYTES == 17319);

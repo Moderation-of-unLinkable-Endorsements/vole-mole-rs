@@ -169,7 +169,7 @@ fn generate_kat() -> Value {
         "qs_degree": QS_DEGREE,
         "committed_states": &SEGMENT_START[1..=NUM_COMMITTED_STATES],
         "issue_witness_bytes": issue::ISSUE_WITNESS_BYTES,
-        "issue_proof_bytes": ISSUE_PROOF_BYTES,
+        "issue_proof_bytes": issue::ISSUE_PROOF_BYTES,
         "cases": cases,
     })
 }
@@ -194,8 +194,8 @@ fn redeem_proof_bytes_scales_with_num_anchors() {
     assert_eq!(selector_bytes(64), 7);
     assert_eq!(selector_bytes(65), 8);
     const {
-        assert!(redeem_proof_bytes(1) < redeem_proof_bytes(64));
-        assert!(redeem_proof_bytes(64) < redeem_proof_bytes(256));
+        assert!(redeem::redeem_proof_bytes(1) < redeem::redeem_proof_bytes(64));
+        assert!(redeem::redeem_proof_bytes(64) < redeem::redeem_proof_bytes(256));
     }
 }
 
@@ -343,7 +343,7 @@ fn issue_negative_cases() {
     assert_eq!(issue_response(&sk, &req, &wrong_ctx_iss), Err(Error::InvalidRequest));
 
     // Commitment and proof byte tampering.
-    for pos in [0, M - 1, M, M + ISSUE_PROOF_BYTES / 2, ISSUE_REQUEST_BYTES - 1] {
+    for pos in [0, M - 1, M, M + issue::ISSUE_PROOF_BYTES / 2, ISSUE_REQUEST_BYTES - 1] {
         let mut tampered = req.clone();
         tampered[pos] ^= 1;
         assert_eq!(issue_response(&sk, &tampered, &ctx_iss), Err(Error::InvalidRequest), "tampered issue byte {pos}");

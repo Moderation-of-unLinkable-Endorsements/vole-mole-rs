@@ -147,9 +147,9 @@ fn generate_kat() -> Value {
         "qs_degree": QS_DEGREE,
         "committed_states": &SEGMENT_START[1..=NUM_COMMITTED_STATES],
         "issue_witness_bytes": issue::ISSUE_WITNESS_BYTES,
-        "issue_proof_bytes": ISSUE_PROOF_BYTES,
+        "issue_proof_bytes": issue::ISSUE_PROOF_BYTES,
         "spend_witness_bytes": spend::SPEND_WITNESS_BYTES,
-        "spend_proof_bytes": SPEND_PROOF_BYTES,
+        "spend_proof_bytes": spend::SPEND_PROOF_BYTES,
         "cases": cases,
     })
 }
@@ -208,7 +208,9 @@ fn issue_negative_cases() {
     assert_eq!(issue_response(&sk, &req, t_init - 1, &ctx), Err(Error::InvalidRequest));
 
     // Commitment and proof byte tampering.
-    for pos in [0, COMMITMENT_BYTES - 1, COMMITMENT_BYTES, COMMITMENT_BYTES + ISSUE_PROOF_BYTES / 2, req.len() - 1] {
+    for pos in
+        [0, COMMITMENT_BYTES - 1, COMMITMENT_BYTES, COMMITMENT_BYTES + issue::ISSUE_PROOF_BYTES / 2, req.len() - 1]
+    {
         let mut tampered = req.clone();
         tampered[pos] ^= 1;
         assert_eq!(
@@ -269,9 +271,14 @@ fn spend_negative_cases() {
 
     // Spend request byte tampering across nf, d, c_next, and proof.
     let proof_off = NF_BYTES + CREDIT_BYTES + COMMITMENT_BYTES;
-    for pos in
-        [0, NF_BYTES, NF_BYTES + CREDIT_BYTES, proof_off, proof_off + SPEND_PROOF_BYTES / 2, SPEND_REQUEST_BYTES - 1]
-    {
+    for pos in [
+        0,
+        NF_BYTES,
+        NF_BYTES + CREDIT_BYTES,
+        proof_off,
+        proof_off + spend::SPEND_PROOF_BYTES / 2,
+        SPEND_REQUEST_BYTES - 1,
+    ] {
         let mut tampered = sreq.clone();
         tampered[pos] ^= 1;
         assert_eq!(spend_response(&sk, &tampered, &ctx, 5), Err(Error::InvalidRequest), "tampered spend byte {pos}");
