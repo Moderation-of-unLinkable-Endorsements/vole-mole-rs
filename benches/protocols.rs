@@ -14,7 +14,7 @@
 
 //! Benchmarks mirroring tests/ihat/bench_ihat.cpp and tests/act/bench_act.cpp.
 
-use criterion::{BatchSize, BenchmarkId, Criterion, criterion_group, criterion_main};
+use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use getrandom::{SysRng, rand_core::UnwrapErr};
 use std::hint::black_box;
 use std::time::Duration;
@@ -48,14 +48,7 @@ fn bench_ihat(c: &mut Criterion) {
     let (pending, req) = ihat::issue_request(&ctx_iss, &mut rng);
     g.bench_function("IssueResponse", |b| b.iter(|| black_box(ihat::issue_response(&sk, &req, &ctx_iss).unwrap())));
     let resp = ihat::issue_response(&sk, &req, &ctx_iss).unwrap();
-    let pending_bytes = pending.to_bytes();
-    g.bench_function("FinalizeIssue", |b| {
-        b.iter_batched(
-            || ihat::PendingToken::from_bytes(&pending_bytes, &ctx_iss).unwrap(),
-            |p| black_box(p.finalize_issue(pk, &resp).unwrap()),
-            BatchSize::SmallInput,
-        )
-    });
+    g.bench_function("FinalizeIssue", |b| b.iter(|| black_box(pending.finalize_issue(pk, &resp).unwrap())));
     let token = pending.finalize_issue(pk, &resp).unwrap();
     for n in [1, 8, 64] {
         let anchors = anchor_set(n);
@@ -88,38 +81,14 @@ fn bench_act(c: &mut Criterion) {
         b.iter(|| black_box(act::issue_response(&sk, &req, T_INIT, &ctx_iss).unwrap()))
     });
     let resp = act::issue_response(&sk, &req, T_INIT, &ctx_iss).unwrap();
-    let pending_bytes = pending.to_bytes();
-    g.bench_function("FinalizeIssue", |b| {
-        b.iter_batched(
-            || act::PendingToken::from_bytes(&pending_bytes, &ctx_iss).unwrap(),
-            |p| black_box(p.finalize_issue(pk, &resp).unwrap()),
-            BatchSize::SmallInput,
-        )
-    });
+    g.bench_function("FinalizeIssue", |b| b.iter(|| black_box(pending.finalize_issue(pk, &resp).unwrap())));
 
-    let token = {
-        let (p, r) = act::issue_request(T_INIT, &ctx_iss, &mut rng).unwrap();
-        p.finalize_issue(pk, &act::issue_response(&sk, &r, T_INIT, &ctx_iss).unwrap()).unwrap()
-    };
-    let token_bytes = token.to_bytes();
-    g.bench_function("SpendRequest", |b| {
-        b.iter_batched(
-            || act::Token::from_bytes(&token_bytes).unwrap(),
-            |t| black_box(t.spend_request(pk, D, &ctx_iss, &mut rng).unwrap()),
-            BatchSize::SmallInput,
-        )
-    });
+    let token = pending.finalize_issue(pk, &resp).unwrap();
+    g.bench_function("SpendRequest", |b| b.iter(|| black_box(token.spend_request(pk, D, &ctx_iss, &mut rng).unwrap())));
     let (pend, sreq) = token.spend_request(pk, D, &ctx_iss, &mut rng).unwrap();
     g.bench_function("SpendResponse", |b| b.iter(|| black_box(act::spend_response(&sk, &sreq, &ctx_iss, 0).unwrap())));
     let sresp = act::spend_response(&sk, &sreq, &ctx_iss, 0).unwrap().response;
-    let pend_bytes = pend.to_bytes();
-    g.bench_function("FinalizeSpend", |b| {
-        b.iter_batched(
-            || act::PendingSpend::from_bytes(&pend_bytes, &ctx_iss).unwrap(),
-            |p| black_box(p.finalize_spend(pk, &sresp).unwrap()),
-            BatchSize::SmallInput,
-        )
-    });
+    g.bench_function("FinalizeSpend", |b| b.iter(|| black_box(pend.finalize_spend(pk, &sresp).unwrap())));
     g.finish();
 }
 

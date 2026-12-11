@@ -351,16 +351,13 @@ fn issue_negative_cases() {
 
     // Wrong anchor public key, bad length, or tampered response during finalize_issue (preserving pending).
     let resp = issue_response(&sk, &req, &ctx_iss).expect("valid issue request");
-    let (pending, err) = pending.finalize_issue(other_sk.public_key(), &resp).unwrap_err();
-    assert_eq!(err, Error::InvalidResponse);
-    let (mut pending, err) = pending.finalize_issue(sk.public_key(), &resp[..ISSUE_RESPONSE_BYTES - 1]).unwrap_err();
+    assert_eq!(pending.finalize_issue(other_sk.public_key(), &resp).unwrap_err(), Error::InvalidResponse);
+    let err = pending.finalize_issue(sk.public_key(), &resp[..ISSUE_RESPONSE_BYTES - 1]).unwrap_err();
     assert_eq!(err, Error::InvalidResponse);
     for pos in [0, ISSUE_RESPONSE_BYTES - 1] {
         let mut bad_resp = resp;
         bad_resp[pos] ^= 1;
-        let (p, err) = pending.finalize_issue(sk.public_key(), &bad_resp).unwrap_err();
-        assert_eq!(err, Error::InvalidResponse);
-        pending = p;
+        assert_eq!(pending.finalize_issue(sk.public_key(), &bad_resp).unwrap_err(), Error::InvalidResponse);
     }
     assert!(pending.finalize_issue(sk.public_key(), &resp).is_ok());
 }
@@ -733,13 +730,12 @@ fn serialization_roundtrip_and_validation() {
     let resp = issue_response(&sk, &req, &ctx_iss).unwrap();
     // Deserializing with the wrong ctx_iss or flipping any field recomputes a different commitment.
     let bad_ctx_pending = PendingToken::from_bytes(&pending_bytes, &wrong_ctx).unwrap();
-    assert_eq!(bad_ctx_pending.finalize_issue(pk, &resp).unwrap_err().1, Error::InvalidResponse);
+    assert_eq!(bad_ctx_pending.finalize_issue(pk, &resp).unwrap_err(), Error::InvalidResponse);
     for off in [0, NF_KEY_BYTES] {
         let mut tampered = pending_bytes;
         tampered[off] ^= 1;
         let bad_pending = PendingToken::from_bytes(&tampered, &ctx_iss).unwrap();
-        let (_, err) = bad_pending.finalize_issue(pk, &resp).unwrap_err();
-        assert_eq!(err, Error::InvalidResponse);
+        assert_eq!(bad_pending.finalize_issue(pk, &resp).unwrap_err(), Error::InvalidResponse);
     }
     let token = pending2.finalize_issue(pk, &resp).unwrap();
     assert_eq!(format!("{token:?}"), "Token { .. }");

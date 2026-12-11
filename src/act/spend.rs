@@ -203,48 +203,51 @@ const REQ_OFF_C_NEXT: usize = REQ_OFF_D + CREDIT_BYTES;
 const REQ_OFF_PROOF: usize = REQ_OFF_C_NEXT + COMMITMENT_BYTES;
 
 impl Token {
-    /// Consume the token and generate a request to spend `d` of its credits, where the token was
-    /// issued by the Issuer with public key `pk` for the issuance context. Returns the pending spend
-    /// and the request to send to the Issuer.
+    /// Generate a request to spend `d` of the token's credits, where the token was issued by the
+    /// Issuer with public key `pk` for the issuance context. Returns the pending spend and the
+    /// request to send to the Issuer.
+    ///
+    /// The request reveals the token's nullifier, so once a request has been sent the token must
+    /// not be used for another spend request; doing so links the requests and will be rejected
+    /// by the Issuer as a double spend. Keep the token only as long as needed to retry sending
+    /// the same request.
     ///
     /// Note that `d == 0` is permitted by the spend circuit (a zero-credit spend refreshes the
     /// token and folds any pending refund into its credit balance); Issuers that do not wish to
     /// allow zero-credit spends must reject `d == 0`.
     ///
-    /// On error, returns `(self, error)` without destroying the token:
+    /// Returns:
     /// - [`Error::WrongIssuer`] if the token wasn't issued by `pk` for `ctx_iss`,
     /// - [`Error::InsufficientBalance`] if `d` exceeds `credit() + refund()`,
     /// - [`Error::ChangeOverflow`] if `credit() + refund() - d` exceeds [`Credits::MAX`].
-    #[allow(clippy::result_large_err)]
     pub fn spend_request(
-        self,
+        &self,
         pk: &PublicKey,
         d: Credits,
         ctx_iss: &Context,
         rng: &mut (impl CryptoRng + ?Sized),
-    ) -> Result<(PendingSpend, Vec<u8>), (Self, Error)> {
+    ) -> Result<(PendingSpend, Vec<u8>), Error> {
         let mut seed = [0u8; SEED_BYTES];
         rng.fill_bytes(&mut seed);
         self.spend_request_with_seed(pk, d, ctx_iss, &seed)
     }
 
-    #[allow(clippy::result_large_err)]
     pub(super) fn spend_request_with_seed(
-        self,
+        &self,
         pk: &PublicKey,
         d: Credits,
         ctx_iss: &Context,
         seed: &Seed,
-    ) -> Result<(PendingSpend, Vec<u8>), (Self, Error)> {
+    ) -> Result<(PendingSpend, Vec<u8>), Error> {
         if !bool::from(pk.uov().eval(&self.s).ct_eq(&tag(&commit(&self.nf, ctx_iss, self.t, &self.r), self.x))) {
-            return Err((self, Error::WrongIssuer));
+            return Err(Error::WrongIssuer);
         }
         let (lo, carry) = self.t.overflowing_add(self.x);
         let (t_next, borrow) = lo.overflowing_sub(d);
         let carry = Choice::from(u8::from(carry));
         let borrow = Choice::from(u8::from(borrow));
         if bool::from(carry ^ borrow) {
-            return Err((self, if bool::from(carry) { Error::ChangeOverflow } else { Error::InsufficientBalance }));
+            return Err(if bool::from(carry) { Error::ChangeOverflow } else { Error::InsufficientBalance });
         }
 
         let (nf_next, r_next, rho) = expand_seed(&SPEND_SEED_DST, seed);
@@ -322,17 +325,17 @@ pub fn spend_response(
 impl PendingSpend {
     /// Finalize the spend with the Issuer's public key.
     ///
-    /// Returns `Err((self, Error::InvalidResponse))` if `response` has the wrong length or isn't a
-    /// valid signature of the updated state and the refund under `pk`, returning `self` so the
-    /// caller can retry with a valid response.
-    pub fn finalize_spend(self, pk: &PublicKey, response: &[u8]) -> Result<Token, (Self, Error)> {
+    /// Returns [`Error::InvalidResponse`] if `response` has the wrong length or isn't a valid
+    /// signature of the updated state and the refund under `pk`. The pending spend is left intact
+    /// so the caller can retry with a valid response.
+    pub fn finalize_spend(&self, pk: &PublicKey, response: &[u8]) -> Result<Token, Error> {
         if response.len() != SPEND_RESPONSE_BYTES {
-            return Err((self, Error::InvalidResponse));
+            return Err(Error::InvalidResponse);
         }
         let x = u64::from_le_bytes(response[..CREDIT_BYTES].try_into().unwrap());
         let s: Preimage = response[CREDIT_BYTES..].try_into().unwrap();
         if pk.uov().eval(&s) != tag(&self.c, x) {
-            return Err((self, Error::InvalidResponse));
+            return Err(Error::InvalidResponse);
         }
         Ok(Token { nf: self.nf, t: self.t, r: self.r, x, s })
     }
