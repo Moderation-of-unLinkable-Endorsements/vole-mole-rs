@@ -39,7 +39,7 @@
 //!
 //! ```
 //! use std::collections::HashSet;
-//! use getrandom::{SysRng, rand_core::{Rng, UnwrapErr}};
+//! use getrandom::{SysRng, rand_core::UnwrapErr};
 //! use vole_mole::ihat;
 //!
 //! let mut rng = UnwrapErr(SysRng);
@@ -49,13 +49,7 @@
 //! let max_shows: ihat::ShowCount = 2;
 //!
 //! // Setup: Each Anchor generates a key pair and publishes its public key.
-//! let anchor_sks: Vec<ihat::SecretKey> = (0..3)
-//!     .map(|_| {
-//!         let mut sk_bytes = [0; ihat::SECRET_KEY_BYTES];
-//!         rng.fill_bytes(&mut sk_bytes);
-//!         ihat::SecretKey::new(&sk_bytes)
-//!     })
-//!     .collect();
+//! let anchor_sks: Vec<ihat::SecretKey> = (0..3).map(|_| ihat::SecretKey::generate(&mut rng)).collect();
 //! // Clients and Moderators expand the published public keys. Moderators accept tokens from an
 //! // Anchor Set, and remember the nullifier of every token they accept.
 //! let anchor_pks: Vec<ihat::PublicKey> =

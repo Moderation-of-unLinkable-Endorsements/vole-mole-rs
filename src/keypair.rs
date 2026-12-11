@@ -44,6 +44,17 @@ macro_rules! define_keypair {
                 Self { sk, pk: PublicKey(pk) }
             }
 
+            /// Generate a fresh key pair from a cryptographically secure random number generator.
+            ///
+            /// This produces an ephemeral key pair in memory; if you need to persist the secret
+            /// key, sample [`SECRET_KEY_BYTES`] random bytes yourself and pass them to
+            /// [`SecretKey::new`].
+            pub fn generate(rng: &mut (impl rand_core::CryptoRng + ?Sized)) -> Self {
+                let mut bytes = [0u8; SECRET_KEY_BYTES];
+                rand_core::Rng::fill_bytes(rng, &mut bytes);
+                Self::new(&bytes)
+            }
+
             /// The public key.
             pub fn public_key(&self) -> &PublicKey {
                 &self.pk
@@ -57,12 +68,38 @@ macro_rules! define_keypair {
             }
         }
 
+        impl core::fmt::Debug for SecretKey {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                f.debug_struct("SecretKey").finish_non_exhaustive()
+            }
+        }
+
         #[doc = concat!("An ", $holder, "'s public key.")]
         ///
         /// The encoded public key is [`PUBLIC_KEY_BYTES`] (46,591) bytes. Before it can be used, it
         /// must be expanded with [`PublicKey::new`], which is relatively expensive, so cache the
         /// expanded key across requests rather than expanding it per request.
         pub struct PublicKey($crate::uov::PublicKey);
+
+        impl core::fmt::Debug for PublicKey {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                f.debug_struct("PublicKey").finish_non_exhaustive()
+            }
+        }
+
+        impl PartialEq for PublicKey {
+            fn eq(&self, other: &Self) -> bool {
+                self.0.digest() == other.0.digest() && self.as_bytes() == other.as_bytes()
+            }
+        }
+
+        impl Eq for PublicKey {}
+
+        impl core::hash::Hash for PublicKey {
+            fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+                core::hash::Hash::hash(self.0.digest(), state);
+            }
+        }
 
         impl PublicKey {
             /// Expand the encoded public key.

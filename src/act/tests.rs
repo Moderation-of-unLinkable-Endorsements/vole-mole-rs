@@ -477,3 +477,56 @@ fn pre_verify_parsing_zero_spend_and_error_variants() {
     assert_eq!(spend_response(&sk, &sreq, &ctx_iss, 0).unwrap_err(), Error::InvalidRequest);
     assert_eq!(spend_response(&sk, &sreq[..10], &ctx_iss, 0).unwrap_err(), Error::InvalidRequest);
 }
+
+#[test]
+fn keypair_generate_debug_eq_and_hash() {
+    use std::collections::HashSet;
+
+    struct FixedRng(u8);
+    impl rand_core::TryRng for FixedRng {
+        type Error = core::convert::Infallible;
+        fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+            let mut b = [0u8; 4];
+            self.try_fill_bytes(&mut b)?;
+            Ok(u32::from_le_bytes(b))
+        }
+        fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+            let mut b = [0u8; 8];
+            self.try_fill_bytes(&mut b)?;
+            Ok(u64::from_le_bytes(b))
+        }
+        fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
+            for byte in dst {
+                *byte = self.0;
+                self.0 = self.0.wrapping_add(1);
+            }
+            Ok(())
+        }
+    }
+    impl rand_core::TryCryptoRng for FixedRng {}
+
+    let mut rng = FixedRng(0x10);
+    let sk = SecretKey::generate(&mut rng);
+    let expected = SecretKey::new(&filled(0x10));
+    let other = SecretKey::generate(&mut rng);
+
+    assert_eq!(format!("{sk:?}"), "SecretKey { .. }");
+    assert_eq!(format!("{:?}", sk.public_key()), "PublicKey { .. }");
+
+    let pk = sk.public_key();
+    let pk_reexpanded = PublicKey::new(pk.as_bytes());
+    assert_eq!(pk, pk);
+    assert_eq!(pk, expected.public_key());
+    assert_eq!(pk, &pk_reexpanded);
+    assert_ne!(pk, other.public_key());
+
+    let mut bad_bytes = *pk.as_bytes();
+    bad_bytes[PUBLIC_KEY_BYTES - 1] ^= 1;
+    let bad_pk = PublicKey::new(&bad_bytes);
+    assert_ne!(pk, &bad_pk);
+
+    let mut set = HashSet::new();
+    assert!(set.insert(pk));
+    assert!(!set.insert(&pk_reexpanded));
+    assert!(set.insert(&bad_pk));
+}
