@@ -14,7 +14,7 @@
 
 //! VOLE-ACT: An Anonymous Credit Token (ACT) from VOLE-in-the-Head and UOV.
 //!
-//! A Client obtains a token holding an initial number of credits that the Issuer knows. Spending
+//! A Client obtains a token holding an initial number of credits that the Issuer assigns. Spending
 //! credits consumes the token and returns a change token with the updated balance. The Issuer
 //! learns how many credits were spent, but not the balance, and can't link spends to each other or
 //! to issuance. The Issuer can also refund credits into the change token.
@@ -46,12 +46,13 @@
 //!
 //! // Issue.
 //! //
-//! // Client: Request a token with 100 credits.
-//! let (pending, request) = act::issue_request(100, &ctx_iss, &mut rng).unwrap();
-//! // Issuer: Check the initial balance and respond to a valid request.
-//! let response = act::issue_response(&sk, &request, 100, &ctx_iss).expect("valid request");
+//! // Client: Request a token.
+//! let (pending, request) = act::issue_request(&ctx_iss, &mut rng);
+//! // Issuer: Respond to a valid request with a token holding 100 credits.
+//! let response = act::issue_response(&sk, &request, &ctx_iss, 100).expect("valid request");
 //! // Client: Finalize the token.
 //! let token = pending.finalize_issue(pk, &response).unwrap();
+//! assert_eq!(token.balance(), Some(100));
 //!
 //! // Spend.
 //! //
@@ -117,13 +118,13 @@ pub type Context = [u8; CTX_BYTES];
 pub type Seed = [u8; SEED_BYTES];
 pub type Commitment = [u8; COMMITMENT_BYTES];
 /// Length of an issue response.
-pub const ISSUE_RESPONSE_BYTES: usize = N;
+pub const ISSUE_RESPONSE_BYTES: usize = CREDIT_BYTES + N;
 pub type IssueResponse = [u8; ISSUE_RESPONSE_BYTES];
 pub type SpendResponse = [u8; SPEND_RESPONSE_BYTES];
 /// Length of a serialized [`Token`].
 pub const TOKEN_BYTES: usize = NF_BYTES + CREDIT_BYTES + R_BYTES + CREDIT_BYTES + N;
 /// Length of a serialized [`PendingToken`].
-pub const PENDING_TOKEN_BYTES: usize = NF_BYTES + R_BYTES + CREDIT_BYTES;
+pub const PENDING_TOKEN_BYTES: usize = NF_BYTES + R_BYTES;
 /// Length of a serialized [`PendingSpend`].
 pub const PENDING_SPEND_BYTES: usize = NF_BYTES + CREDIT_BYTES + R_BYTES;
 type Opening = [u8; R_BYTES];
@@ -139,7 +140,6 @@ const TAG_DST: Dst = make_dst(b"rata", VERSION, b't', b'0');
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Error {
-    ZeroInitialCredit,
     WrongIssuer,
     InsufficientBalance,
     ChangeOverflow,
@@ -152,7 +152,6 @@ pub enum Error {
 impl core::fmt::Display for Error {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(match self {
-            Error::ZeroInitialCredit => "VOLE-ACT: initial credit must be positive",
             Error::WrongIssuer => "VOLE-ACT: token wasn't issued by this Issuer for this issuance context",
             Error::InsufficientBalance => "VOLE-ACT: insufficient balance",
             Error::ChangeOverflow => "VOLE-ACT: change exceeds the largest credit value",
@@ -221,7 +220,8 @@ fn expand_seed(dst: &[u8], seed: &Seed) -> (Nullifier, Opening, ProveSeed) {
 /// A VOLE-ACT token. It holds [`credit`](Token::credit) credits and a refund of
 /// [`refund`](Token::refund) credits, for a total balance of `credit() + refund()`. (The sum may
 /// exceed `Credits::MAX`, in which case [`Token::balance`] returns `None` and the change of a
-/// spend must be at most `Credits::MAX`.)
+/// spend must be at most `Credits::MAX`.) A newly issued token holds a credit of 0 and its initial
+/// credit as the refund.
 ///
 /// This type intentionally does not implement `Clone` because each token can only be spent once.
 pub struct Token {
@@ -245,7 +245,6 @@ impl core::fmt::Debug for Token {
 pub struct PendingToken {
     nf: Nullifier,
     r: Opening,
-    t_init: Credits,
     c: Commitment,
 }
 
@@ -354,7 +353,6 @@ impl PendingToken {
         let mut dst = out.as_mut_slice();
         write_slice(&mut dst, &self.nf);
         write_slice(&mut dst, &self.r);
-        write_slice(&mut dst, &self.t_init.to_le_bytes());
         debug_assert!(dst.is_empty());
         out
     }
@@ -363,21 +361,16 @@ impl PendingToken {
     /// application-supplied issuance context `ctx_iss`, recomputing the commitment from the
     /// opening so inconsistent state is unrepresentable.
     ///
-    /// Returns [`Error::InvalidEncoding`] if `bytes.len() != PENDING_TOKEN_BYTES`, or
-    /// [`Error::ZeroInitialCredit`] if the encoded initial credit is 0.
+    /// Returns [`Error::InvalidEncoding`] if `bytes.len() != PENDING_TOKEN_BYTES`.
     pub fn from_bytes(mut bytes: &[u8], ctx_iss: &Context) -> Result<Self, Error> {
         if bytes.len() != PENDING_TOKEN_BYTES {
             return Err(Error::InvalidEncoding);
         }
         let nf = read_array(&mut bytes);
         let r = read_array(&mut bytes);
-        let t_init = u64::from_le_bytes(read_array(&mut bytes));
         debug_assert!(bytes.is_empty());
-        if t_init == 0 {
-            return Err(Error::ZeroInitialCredit);
-        }
-        let c = commit(&nf, ctx_iss, t_init, &r);
-        Ok(Self { nf, r, t_init, c })
+        let c = commit(&nf, ctx_iss, 0, &r);
+        Ok(Self { nf, r, c })
     }
 }
 
