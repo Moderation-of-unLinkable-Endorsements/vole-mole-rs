@@ -220,14 +220,11 @@ fn issue_negative_cases() {
 
     // Wrong issuer key or tampered response during finalize_issue (preserving pending on error).
     let resp = issue_response(&sk, &req, t_init, &ctx).unwrap();
-    let (mut pending, err) = pending.finalize_issue(other_sk.public_key(), &resp).unwrap_err();
-    assert_eq!(err, Error::InvalidResponse);
+    assert_eq!(pending.finalize_issue(other_sk.public_key(), &resp).unwrap_err(), Error::InvalidResponse);
     for pos in [0, ISSUE_RESPONSE_BYTES - 1] {
         let mut bad_resp = resp;
         bad_resp[pos] ^= 1;
-        let (p, err) = pending.finalize_issue(sk.public_key(), &bad_resp).unwrap_err();
-        assert_eq!(err, Error::InvalidResponse);
-        pending = p;
+        assert_eq!(pending.finalize_issue(sk.public_key(), &bad_resp).unwrap_err(), Error::InvalidResponse);
     }
     assert!(pending.finalize_issue(sk.public_key(), &resp).is_ok());
 }
@@ -243,13 +240,13 @@ fn spend_negative_cases() {
     let token = issue_token(&sk, 10, &ctx, 22);
 
     // Wrong issuer key or issuance context.
-    let (token, err) = token.spend_request_with_seed(other_sk.public_key(), 1, &ctx, &[23u8; SEED_BYTES]).unwrap_err();
+    let err = token.spend_request_with_seed(other_sk.public_key(), 1, &ctx, &[23u8; SEED_BYTES]).unwrap_err();
     assert_eq!(err, Error::WrongIssuer);
-    let (token, err) = token.spend_request_with_seed(pk, 1, &wrong_ctx, &[23u8; SEED_BYTES]).unwrap_err();
+    let err = token.spend_request_with_seed(pk, 1, &wrong_ctx, &[23u8; SEED_BYTES]).unwrap_err();
     assert_eq!(err, Error::WrongIssuer);
 
     // Insufficient balance (x == 0).
-    let (token, err) = token.spend_request_with_seed(pk, 11, &ctx, &[23u8; SEED_BYTES]).unwrap_err();
+    let err = token.spend_request_with_seed(pk, 11, &ctx, &[23u8; SEED_BYTES]).unwrap_err();
     assert_eq!(err, Error::InsufficientBalance);
 
     // Valid spend producing a token with refund x = 5 (credit = 6, refund = 5, total = 11).
@@ -281,29 +278,24 @@ fn spend_negative_cases() {
     assert_eq!(sr.response.len(), SPEND_RESPONSE_BYTES);
 
     // Malformed or tampered spend responses and wrong issuer pk (preserving pend on error).
-    let (pend, err) = pend.finalize_spend(other_sk.public_key(), &sr.response).unwrap_err();
-    assert_eq!(err, Error::InvalidResponse);
-    let (pend, err) = pend.finalize_spend(pk, &[]).unwrap_err();
-    assert_eq!(err, Error::InvalidResponse);
-    let (pend, err) = pend.finalize_spend(pk, &sr.response[..SPEND_RESPONSE_BYTES - 1]).unwrap_err();
-    assert_eq!(err, Error::InvalidResponse);
+    assert_eq!(pend.finalize_spend(other_sk.public_key(), &sr.response).unwrap_err(), Error::InvalidResponse);
+    assert_eq!(pend.finalize_spend(pk, &[]).unwrap_err(), Error::InvalidResponse);
+    assert_eq!(pend.finalize_spend(pk, &sr.response[..SPEND_RESPONSE_BYTES - 1]).unwrap_err(), Error::InvalidResponse);
     let mut long_resp = sr.response.to_vec();
     long_resp.push(0);
-    let (mut pend, err) = pend.finalize_spend(pk, &long_resp).unwrap_err();
-    assert_eq!(err, Error::InvalidResponse);
+    assert_eq!(pend.finalize_spend(pk, &long_resp).unwrap_err(), Error::InvalidResponse);
     for pos in [0, CREDIT_BYTES, SPEND_RESPONSE_BYTES - 1] {
         let mut bad_resp = sr.response;
         bad_resp[pos] ^= 1;
-        let (p, err) = pend.finalize_spend(pk, &bad_resp).unwrap_err();
+        let err = pend.finalize_spend(pk, &bad_resp).unwrap_err();
         assert_eq!(err, Error::InvalidResponse, "tampered spend response byte {pos}");
-        pend = p;
     }
 
     // Insufficient balance with non-zero refund (6 + 5 = 11 < 12).
     let next_token = pend.finalize_spend(pk, &sr.response).unwrap();
     assert_eq!((next_token.credit(), next_token.refund()), (6, 5));
     assert_eq!(next_token.balance(), Some(11));
-    let (_, err) = next_token.spend_request_with_seed(pk, 12, &ctx, &[25u8; SEED_BYTES]).unwrap_err();
+    let err = next_token.spend_request_with_seed(pk, 12, &ctx, &[25u8; SEED_BYTES]).unwrap_err();
     assert_eq!(err, Error::InsufficientBalance);
 }
 
@@ -325,10 +317,9 @@ fn spend_u64_max_boundaries() {
     assert_eq!(tok_max_max.balance(), None);
 
     // t = u64::MAX, x = u64::MAX: d < u64::MAX overflows change, preserving token.
-    let (tok_max_max, err) = tok_max_max.spend_request_with_seed(pk, 0, &ctx, &[33u8; SEED_BYTES]).unwrap_err();
+    let err = tok_max_max.spend_request_with_seed(pk, 0, &ctx, &[33u8; SEED_BYTES]).unwrap_err();
     assert_eq!(err, Error::ChangeOverflow);
-    let (tok_max_max, err) =
-        tok_max_max.spend_request_with_seed(pk, u64::MAX - 1, &ctx, &[33u8; SEED_BYTES]).unwrap_err();
+    let err = tok_max_max.spend_request_with_seed(pk, u64::MAX - 1, &ctx, &[33u8; SEED_BYTES]).unwrap_err();
     assert_eq!(err, Error::ChangeOverflow);
     // t = u64::MAX, x = u64::MAX, d = u64::MAX -> t_next = u64::MAX (carry = 1, borrow = 1).
     let (pend, sreq) = tok_max_max.spend_request_with_seed(pk, u64::MAX, &ctx, &[34u8; SEED_BYTES]).unwrap();
@@ -347,7 +338,7 @@ fn spend_u64_max_boundaries() {
     assert_eq!(tok_max_1.balance(), None);
 
     // t = u64::MAX, x = 1, d = 0 -> ChangeOverflow (carry = 1, borrow = 0).
-    let (tok_max_1, err) = tok_max_1.spend_request_with_seed(pk, 0, &ctx, &[37u8; SEED_BYTES]).unwrap_err();
+    let err = tok_max_1.spend_request_with_seed(pk, 0, &ctx, &[37u8; SEED_BYTES]).unwrap_err();
     assert_eq!(err, Error::ChangeOverflow);
     // t = u64::MAX, x = 1, d = 1 -> t_next = u64::MAX (carry = 1, borrow = 1).
     let (pend, sreq) = tok_max_1.spend_request_with_seed(pk, 1, &ctx, &[38u8; SEED_BYTES]).unwrap();
@@ -369,7 +360,7 @@ fn spend_u64_max_boundaries() {
     let tok_zero = pend.finalize_spend(pk, &sr.response).unwrap();
     assert_eq!((tok_zero.credit(), tok_zero.refund()), (0, 0));
     assert_eq!(tok_zero.balance(), Some(0));
-    let (tok_zero, err) = tok_zero.spend_request_with_seed(pk, 1, &ctx, &[41u8; SEED_BYTES]).unwrap_err();
+    let err = tok_zero.spend_request_with_seed(pk, 1, &ctx, &[41u8; SEED_BYTES]).unwrap_err();
     assert_eq!(err, Error::InsufficientBalance);
     let (pend, sreq) = tok_zero.spend_request_with_seed(pk, 0, &ctx, &[42u8; SEED_BYTES]).unwrap();
     let sr = spend_response(&sk, &sreq, &ctx, 0).expect("0-0 verifies");
@@ -408,13 +399,12 @@ fn serialization_roundtrip_and_validation() {
     let resp = issue_response(&sk, &req, 100, &ctx_iss).unwrap();
     // Deserializing with the wrong ctx_iss or flipping any field recomputes a different commitment.
     let bad_ctx_pending = PendingToken::from_bytes(&pending_bytes, &wrong_ctx).unwrap();
-    assert_eq!(bad_ctx_pending.finalize_issue(pk, &resp).unwrap_err().1, Error::InvalidResponse);
+    assert_eq!(bad_ctx_pending.finalize_issue(pk, &resp).unwrap_err(), Error::InvalidResponse);
     for off in [0, NF_BYTES, NF_BYTES + R_BYTES] {
         let mut tampered = pending_bytes;
         tampered[off] ^= 1;
         let bad_pending = PendingToken::from_bytes(&tampered, &ctx_iss).unwrap();
-        let (_, err) = bad_pending.finalize_issue(pk, &resp).unwrap_err();
-        assert_eq!(err, Error::InvalidResponse);
+        assert_eq!(bad_pending.finalize_issue(pk, &resp).unwrap_err(), Error::InvalidResponse);
     }
     let token = pending2.finalize_issue(pk, &resp).unwrap();
     assert_eq!(format!("{token:?}"), "Token { .. }");
@@ -446,13 +436,12 @@ fn serialization_roundtrip_and_validation() {
     let sr = spend_response(&sk, &sreq, &ctx_iss, 25).unwrap();
     // Deserializing with the wrong ctx_iss or flipping any field recomputes a different commitment.
     let bad_ctx_pend = PendingSpend::from_bytes(&pend_bytes, &wrong_ctx).unwrap();
-    assert_eq!(bad_ctx_pend.finalize_spend(pk, &sr.response).unwrap_err().1, Error::InvalidResponse);
+    assert_eq!(bad_ctx_pend.finalize_spend(pk, &sr.response).unwrap_err(), Error::InvalidResponse);
     for off in [0, NF_BYTES, NF_BYTES + CREDIT_BYTES] {
         let mut tampered = pend_bytes;
         tampered[off] ^= 1;
         let bad_pend = PendingSpend::from_bytes(&tampered, &ctx_iss).unwrap();
-        let (_, err) = bad_pend.finalize_spend(pk, &sr.response).unwrap_err();
-        assert_eq!(err, Error::InvalidResponse);
+        assert_eq!(bad_pend.finalize_spend(pk, &sr.response).unwrap_err(), Error::InvalidResponse);
     }
     let change = pend_spend2.finalize_spend(pk, &sr.response).unwrap();
     assert_eq!(change.credit(), 0);

@@ -125,15 +125,15 @@ pub fn issue_response(
 impl PendingToken {
     /// Finalize issuance with the Issuer's public key.
     ///
-    /// Returns `Err((self, Error::InvalidResponse))` if `response` has the wrong length or isn't a
-    /// valid signature of the Client's commitment under `pk`, returning `self` so the caller can
-    /// retry with a valid response.
-    pub fn finalize_issue(self, pk: &PublicKey, response: &[u8]) -> Result<Token, (Self, Error)> {
+    /// Returns [`Error::InvalidResponse`] if `response` has the wrong length or isn't a valid
+    /// signature of the Client's commitment under `pk`. The pending token is left intact so the
+    /// caller can retry with a valid response.
+    pub fn finalize_issue(&self, pk: &PublicKey, response: &[u8]) -> Result<Token, Error> {
         let Ok(s): Result<Preimage, _> = response.try_into() else {
-            return Err((self, Error::InvalidResponse));
+            return Err(Error::InvalidResponse);
         };
         if pk.uov().eval(&s) != tag(&self.c, 0) {
-            return Err((self, Error::InvalidResponse));
+            return Err(Error::InvalidResponse);
         }
         Ok(Token { nf: self.nf, t: self.t_init, r: self.r, x: 0, s })
     }
