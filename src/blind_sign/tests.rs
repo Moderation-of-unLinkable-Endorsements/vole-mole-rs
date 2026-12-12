@@ -24,6 +24,7 @@ use crate::kat::*;
 
 const MSG: &[u8] = b"a message";
 const SEED: Seed = [0x80; SEED_BYTES];
+const CD: ChallengeDigest = [0x90; CHALLENGE_DIGEST_BYTES];
 
 fn key_pair() -> &'static SecretKey {
     static SK: OnceLock<SecretKey> = OnceLock::new();
@@ -39,7 +40,7 @@ fn sign(sk: &SecretKey, msg: &[u8], seed: &Seed) -> Vec<u8> {
     let pk = sk.public_key();
     let (pending, request) = issue_request_with_seed(pk.uov(), msg, seed);
     let response = issue_response(sk, &request).unwrap();
-    pending.finalize_issue(pk, &response).unwrap()
+    pending.finalize_issue(pk, &response, &CD).unwrap()
 }
 
 #[test]
@@ -56,7 +57,7 @@ fn verifies() {
     for msg in [&[][..], MSG, &[0xab; 1000]] {
         let sig = sign(sk, msg, &SEED);
         assert_eq!(sig.len(), SIGNATURE_BYTES);
-        assert_eq!(verify(sk.public_key(), msg, &sig), Ok(()));
+        assert_eq!(verify(sk.public_key(), msg, &sig, &CD), Ok(()));
     }
 }
 
@@ -66,8 +67,8 @@ fn random_seed() {
     let pk = sk.public_key();
     let mut rng = getrandom::rand_core::UnwrapErr(getrandom::SysRng);
     let (pending, request) = issue_request(pk, MSG, &mut rng);
-    let sig = pending.finalize_issue(pk, &issue_response(sk, &request).unwrap()).unwrap();
-    assert_eq!(verify(pk, MSG, &sig), Ok(()));
+    let sig = pending.finalize_issue(pk, &issue_response(sk, &request).unwrap(), &CD).unwrap();
+    assert_eq!(verify(pk, MSG, &sig, &CD), Ok(()));
     // The request is randomized.
     let (_, request2) = issue_request(pk, MSG, &mut rng);
     assert_ne!(request, request2);
@@ -95,14 +96,25 @@ fn rejects_wrong_message() {
     let sig = sign(sk, MSG, &SEED);
     let mut msg = MSG.to_vec();
     msg[0] ^= 1;
-    assert_eq!(verify(sk.public_key(), &msg, &sig), Err(Error::InvalidSignature));
-    assert_eq!(verify(sk.public_key(), &MSG[1..], &sig), Err(Error::InvalidSignature));
+    assert_eq!(verify(sk.public_key(), &msg, &sig, &CD), Err(Error::InvalidSignature));
+    assert_eq!(verify(sk.public_key(), &MSG[1..], &sig, &CD), Err(Error::InvalidSignature));
+}
+
+#[test]
+fn rejects_wrong_challenge_digest() {
+    let sk = key_pair();
+    let sig = sign(sk, MSG, &SEED);
+    let mut cd = CD;
+    cd[0] ^= 1;
+    assert_eq!(verify(sk.public_key(), MSG, &sig, &cd), Err(Error::InvalidSignature));
+    *cd.last_mut().unwrap() ^= 0x80;
+    assert_eq!(verify(sk.public_key(), MSG, &sig, &cd), Err(Error::InvalidSignature));
 }
 
 #[test]
 fn rejects_wrong_key() {
     let sig = sign(key_pair(), MSG, &SEED);
-    assert_eq!(verify(other_key_pair().public_key(), MSG, &sig), Err(Error::InvalidSignature));
+    assert_eq!(verify(other_key_pair().public_key(), MSG, &sig, &CD), Err(Error::InvalidSignature));
 }
 
 #[test]
@@ -110,10 +122,10 @@ fn rejects_wrong_length() {
     let sk = key_pair();
     let pk = sk.public_key();
     let sig = sign(sk, MSG, &SEED);
-    assert_eq!(verify(pk, MSG, &sig[..SIGNATURE_BYTES - 1]), Err(Error::InvalidSignature));
+    assert_eq!(verify(pk, MSG, &sig[..SIGNATURE_BYTES - 1], &CD), Err(Error::InvalidSignature));
     let mut long = sig.clone();
     long.push(0);
-    assert_eq!(verify(pk, MSG, &long), Err(Error::InvalidSignature));
+    assert_eq!(verify(pk, MSG, &long, &CD), Err(Error::InvalidSignature));
     assert_eq!(issue_response(sk, &[0; M - 1]), Err(Error::InvalidRequest));
 }
 
@@ -142,11 +154,11 @@ fn rejects_tampered_signature() {
     for (name, off) in fields {
         let mut tampered = sig.clone();
         tampered[off] ^= 1;
-        assert_eq!(verify(pk, MSG, &tampered), Err(Error::InvalidSignature), "{name}");
+        assert_eq!(verify(pk, MSG, &tampered, &CD), Err(Error::InvalidSignature), "{name}");
     }
     let mut tampered = sig.clone();
     *tampered.last_mut().unwrap() ^= 0x80;
-    assert_eq!(verify(pk, MSG, &tampered), Err(Error::InvalidSignature), "last byte");
+    assert_eq!(verify(pk, MSG, &tampered, &CD), Err(Error::InvalidSignature), "last byte");
 }
 
 /// The Client rejects a response that isn't a preimage of the request, or is for another public
@@ -158,15 +170,15 @@ fn rejects_invalid_response() {
     let (pending, request) = issue_request_with_seed(pk.uov(), MSG, &SEED);
     let mut other = request;
     other[0] ^= 1;
-    let (pending, err) = pending.finalize_issue(pk, &issue_response(sk, &other).unwrap()).unwrap_err();
+    let (pending, err) = pending.finalize_issue(pk, &issue_response(sk, &other).unwrap(), &CD).unwrap_err();
     assert_eq!(err, Error::InvalidResponse);
-    let (pending, err) = pending.finalize_issue(pk, &[0; N - 1]).unwrap_err();
+    let (pending, err) = pending.finalize_issue(pk, &[0; N - 1], &CD).unwrap_err();
     assert_eq!(err, Error::InvalidResponse);
     let response = issue_response(sk, &request).unwrap();
-    let (pending, err) = pending.finalize_issue(other_key_pair().public_key(), &response).unwrap_err();
+    let (pending, err) = pending.finalize_issue(other_key_pair().public_key(), &response, &CD).unwrap_err();
     assert_eq!(err, Error::InvalidResponse);
-    let sig = pending.finalize_issue(pk, &response).unwrap();
-    assert_eq!(verify(pk, MSG, &sig), Ok(()));
+    let sig = pending.finalize_issue(pk, &response, &CD).unwrap();
+    assert_eq!(verify(pk, MSG, &sig, &CD), Ok(()));
 }
 
 #[test]
@@ -184,8 +196,8 @@ fn serialization_roundtrip() {
     );
 
     assert!(pending.state.is_none());
-    let sig = pending.finalize_issue(pk, &issue_response(sk, &request).unwrap()).unwrap();
-    assert_eq!(verify(pk, MSG, &sig), Ok(()));
+    let sig = pending.finalize_issue(pk, &issue_response(sk, &request).unwrap(), &CD).unwrap();
+    assert_eq!(verify(pk, MSG, &sig, &CD), Ok(()));
     // Recomputing the first step of signing yields the same signature as caching it.
     assert_eq!(sig, sign(sk, MSG, &SEED));
 }
@@ -225,13 +237,29 @@ struct KatCase {
     issuer_sk: [u8; SECRET_KEY_BYTES],
     seed: Seed,
     msg: Vec<u8>,
+    challenge_digest: ChallengeDigest,
 }
 
 fn kat_cases() -> Vec<KatCase> {
     vec![
-        KatCase { issuer_sk: filled(0x60), seed: [0; SEED_BYTES], msg: vec![] },
-        KatCase { issuer_sk: filled(0x61), seed: filled(0x80), msg: filled::<24>(0x10).to_vec() },
-        KatCase { issuer_sk: filled(0x62), seed: [0xff; SEED_BYTES], msg: vec![0xff; 100] },
+        KatCase {
+            issuer_sk: filled(0x60),
+            seed: [0; SEED_BYTES],
+            msg: vec![],
+            challenge_digest: [0; CHALLENGE_DIGEST_BYTES],
+        },
+        KatCase {
+            issuer_sk: filled(0x61),
+            seed: filled(0x80),
+            msg: filled::<24>(0x10).to_vec(),
+            challenge_digest: filled(0x70),
+        },
+        KatCase {
+            issuer_sk: filled(0x62),
+            seed: [0xff; SEED_BYTES],
+            msg: vec![0xff; 100],
+            challenge_digest: [0xff; CHALLENGE_DIGEST_BYTES],
+        },
     ]
 }
 
@@ -245,12 +273,15 @@ fn generate_kat() -> Value {
             let (pending, request) = issue_request_with_seed(pk.uov(), &kat.msg, &kat.seed);
             let st = sign_start(pk.uov(), &kat.msg, &kat.seed);
             let response = issue_response(&sk, &request).unwrap();
-            let sig = pending.finalize_issue(pk, &response).unwrap_or_else(|_| panic!("case {i} finalizes"));
-            assert_eq!(verify(pk, &kat.msg, &sig), Ok(()), "case {i} verifies");
+            let sig = pending
+                .finalize_issue(pk, &response, &kat.challenge_digest)
+                .unwrap_or_else(|_| panic!("case {i} finalizes"));
+            assert_eq!(verify(pk, &kat.msg, &sig, &kat.challenge_digest), Ok(()), "case {i} verifies");
             json!({
                 "issuer_sk": hex(&kat.issuer_sk),
                 "seed": hex(&kat.seed),
                 "msg": hex(&kat.msg),
+                "challenge_digest": hex(&kat.challenge_digest),
                 "r": hex(&st.r),
                 "h": hex(&st.h),
                 "issue_request": hex(&request),
