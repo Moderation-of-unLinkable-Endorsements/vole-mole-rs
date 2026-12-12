@@ -46,11 +46,24 @@ pub fn issue_response(sk: &SecretKey, request: &[u8]) -> Result<IssueResponse, E
 }
 
 impl PendingBlindSignature {
-    /// Finalize issuance and return the blind signature.
+    /// Finalize issuance and return the blind signature. `challenge_digest` binds the challenge
+    /// that triggered redemption to the signature; the Verifier must verify with the same
+    /// `challenge_digest`. It's only bound in the final step of proof generation, so the Client
+    /// may defer finalizing until the challenge is known.
+    ///
+    /// **Warning:** Finalize a pending signature at most once. Finalizing the same pending
+    /// signature (e.g., restored with [`PendingBlindSignature::from_bytes`]) with different
+    /// challenge digests produces proofs that reuse the same VOLE commitment, which can reveal the
+    /// witness and link the signatures to issuance.
     ///
     /// Returns `Err((self, Error::InvalidResponse))` if the issuance response has the wrong length
     /// or isn't a valid signature of the request under `pk`.
-    pub fn finalize_issue(mut self, pk: &PublicKey, response: &[u8]) -> Result<Vec<u8>, (Self, Error)> {
+    pub fn finalize_issue(
+        mut self,
+        pk: &PublicKey,
+        response: &[u8],
+        challenge_digest: &ChallengeDigest,
+    ) -> Result<Vec<u8>, (Self, Error)> {
         let pk = pk.uov();
         let Ok(s): Result<Preimage, _> = response.try_into() else {
             return Err((self, Error::InvalidResponse));
@@ -64,9 +77,10 @@ impl PendingBlindSignature {
             return Err((self, Error::InvalidResponse));
         }
 
-        // Step 2 of proof generation. Bind the instance and the witness suffix (s); the witness
-        // prefix (r) was committed in step 1.
-        let proof = voleith::prove_commit(&SigRelation { pk, h: st.h }, &s, st.pending, &st.refresher);
+        // Step 2 of proof generation. Bind the instance (including the challenge digest) and the
+        // witness suffix (s); the witness prefix (r) was committed in step 1.
+        let rel = SigRelation { pk, h: st.h, challenge_digest: *challenge_digest };
+        let proof = voleith::prove_commit(&rel, &s, st.pending, &st.refresher);
         let mut sig = Vec::with_capacity(SIGNATURE_BYTES);
         sig.extend_from_slice(&proof);
         sig.extend_from_slice(&st.refresher_com);

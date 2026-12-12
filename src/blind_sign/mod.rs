@@ -34,14 +34,17 @@
 //! let sk = blind_sign::SecretKey::new(&sk_bytes);
 //! let pk = blind_sign::PublicKey::new(sk.public_key().as_bytes());
 //!
+//! // Client and Verifier agree on the digest of the challenge that triggered redemption.
+//! let challenge_digest = [1; blind_sign::CHALLENGE_DIGEST_BYTES];
+//!
 //! // Issue.
 //! let msg = b"hello";
 //! let (pending, request) = blind_sign::issue_request(&pk, msg, &mut rng);
 //! let response = blind_sign::issue_response(&sk, &request).unwrap();
-//! let sig = pending.finalize_issue(&pk, &response).unwrap();
+//! let sig = pending.finalize_issue(&pk, &response, &challenge_digest).unwrap();
 //!
 //! // Verify.
-//! blind_sign::verify(&pk, msg, &sig).expect("valid signature");
+//! blind_sign::verify(&pk, msg, &sig, &challenge_digest).expect("valid signature");
 //! ```
 //!
 //! [PoMFRIT]: https://ia.cr/2026/109
@@ -70,11 +73,13 @@ pub const VERSION: u8 = 0;
 pub const SEED_BYTES: usize = 32;
 pub const ISSUE_REQUEST_BYTES: usize = M;
 pub const ISSUE_RESPONSE_BYTES: usize = N;
+pub const CHALLENGE_DIGEST_BYTES: usize = 32;
 const REFRESHER_BYTES: usize = 32;
 
 pub type Seed = [u8; SEED_BYTES];
 pub type IssueRequest = [u8; ISSUE_REQUEST_BYTES];
 pub type IssueResponse = [u8; ISSUE_RESPONSE_BYTES];
+pub type ChallengeDigest = [u8; CHALLENGE_DIGEST_BYTES];
 type Refresher = [u8; REFRESHER_BYTES];
 
 const COMBINE_DST: Dst = make_dst(b"pomf", VERSION, b'l', b'0');
@@ -109,7 +114,8 @@ impl std::error::Error for Error {}
 
 // The PoMFRIT relation (Algorithm 2):
 //
-//   Instance: h (UOV target), P (UOV public key)
+//   Instance: h (UOV target), P (UOV public key), challenge digest (bound to the proof, but not
+//             used in the constraint)
 //   Witness:  r (target mask), s (UOV preimage)
 //   Constraint: P(s) = h + r
 //
@@ -125,6 +131,7 @@ const WITNESS_BYTES: usize = WIT_OFF_S + N;
 struct SigRelation<'a> {
     pk: &'a uov::PublicKey,
     h: Target,
+    challenge_digest: ChallengeDigest,
 }
 
 impl Relation for SigRelation<'_> {
@@ -149,7 +156,7 @@ impl Relation for SigRelation<'_> {
     }
 
     fn hash_instance(&self, h: &mut Shake128) {
-        h.update(self.pk.digest()).update(&self.h);
+        h.update(self.pk.digest()).update(&self.h).update(&self.challenge_digest);
     }
 
     fn constraints<Q: Qs>(&self, q: &mut Q, chal2: &[u8; QS_CHALLENGE_BYTES]) {
