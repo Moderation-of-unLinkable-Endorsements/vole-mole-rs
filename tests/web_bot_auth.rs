@@ -15,18 +15,21 @@
 //! End-to-end integration prototype for VOLE-IHAT over Web Bot Auth (RFC 9421 HTTP Message
 //! Signatures) and bridging from Web Bot Auth into MOLE:
 //!
-//! 1. **VOLE-IHAT as a request-only HTTP Message Signature** (`Signature` + `Signature-Input`,
-//!    optional cohort-wide `Signature-Agent`), binding `challenge_digest = SHA-256(Signature-Base)`
-//!    with `max_shows`-bounded nullifiers and no response headers.
-//! 2. **Pre-verification fast path** checking `created`/`expires` and the nullifier store via
+//! 1. **VOLE-IHAT as a request-only HTTP Message Signature** (`Signature` + `Signature-Input`),
+//!    binding `challenge_digest = SHA-256(Signature-Base)` with `max_shows`-bounded nullifiers
+//!    and no response headers.
+//! 2. **Generic body-carried signature mode (`;body` + deterministic CBOR envelope)** carrying raw
+//!    binary post-quantum proofs in `application/http-signed-body+cbor` (`R_inner` vs. `R_wire`)
+//!    to stay under 8 KB proxy header caps and eliminate 33% base64 expansion.
+//! 3. **Pre-verification fast path** checking `created`/`expires` and the nullifier store via
 //!    `ihat::parse_unverified_redeem_request` *before* running VOLEitH verification.
-//! 3. **Web Bot Auth to MOLE bridge:** authenticating a `POST /mole/issue` carrying a MOLE
-//!    `act::issue_request` body (bound via `Content-Digest`) with a VOLE-IHAT HTTP Message
-//!    Signature to bootstrap a stateful MOLE ACT credential, after which the client speaks MOLE
-//!    natively.
-//! 4. **Multiple-signature composition** pairing a prononymous operator signature (`platform`)
-//!    with an anonymous VOLE-IHAT presentation (`user`) on one HTTP request, enforcing the
-//!    union-of-components rule from `draft-ietf-webbotauth-httpsig-protocol`.
+//! 4. **Web Bot Auth to MOLE bridge:** authenticating a `POST /mole/issue` carrying a MOLE
+//!    `act::issue_request` payload with a VOLE-IHAT HTTP Message Signature (header-carried or
+//!    body-carried) to bootstrap a stateful MOLE ACT credential, after which the client speaks
+//!    MOLE natively.
+//! 5. **Multiple-signature composition (PACE)** pairing a prononymous operator signature
+//!    (`platform`) with one or more anonymous VOLE-IHAT presentations (`user`, `workload`) in
+//!    both header-carried and body-carried modes.
 //!
 //! Implemented with zero extra dependencies beyond `vole-mole` and its existing dev-dependencies.
 
@@ -38,6 +41,8 @@ use vole_mole::{act, ihat};
 const TAG_WEB_BOT_AUTH: &str = "web-bot-auth";
 const ALG_VOLE_IHAT: &str = "mole-vole-ihat";
 const ALG_DEMO_OPERATOR: &str = "demo-prononymous-mac";
+const CONTENT_TYPE_SIGNED_BODY: &str = "application/http-signed-body+cbor";
+const MAX_SIGNED_BODY_BYTES: usize = 128 * 1024;
 
 // ---------------------------------------------------------------------------
 // Minimal FIPS 180-4 SHA-256 and RFC 4648 base64 (zero extra crate deps).
@@ -186,6 +191,9 @@ fn base64_decode_std(input: &str) -> Result<Vec<u8>, WbaError> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum WbaError {
     MalformedHeader,
+    MalformedBody(&'static str),
+    BodyTooLarge,
+    HeaderBodyMismatch,
     MissingSignatureLabel,
     MissingComponent(String),
     WrongTag,
@@ -253,6 +261,7 @@ struct SignatureParams {
     keyid: String,
     tag: String,
     nonce: Option<String>,
+    body: bool,
 }
 
 impl SignatureParams {
@@ -268,6 +277,9 @@ impl SignatureParams {
             out.push_str(&format!(";nonce=\"{nonce}\""));
         }
         out.push_str(&format!(";tag=\"{}\"", self.tag));
+        if self.body {
+            out.push_str(";body");
+        }
         out
     }
 
@@ -289,17 +301,29 @@ impl SignatureParams {
         let mut keyid = None;
         let mut tag = None;
         let mut nonce = None;
+        let mut body = false;
 
         for part in params_str.split(';').skip(1) {
-            let (k, v) = part.split_once('=').ok_or(WbaError::MalformedHeader)?;
-            match k.trim() {
-                "created" => created = Some(v.trim().parse::<u64>().map_err(|_| WbaError::MalformedHeader)?),
-                "expires" => expires = Some(v.trim().parse::<u64>().map_err(|_| WbaError::MalformedHeader)?),
-                "alg" => alg = Some(unquote(v)?),
-                "keyid" => keyid = Some(unquote(v)?),
-                "tag" => tag = Some(unquote(v)?),
-                "nonce" => nonce = Some(unquote(v)?),
-                _ => {}
+            let trimmed = part.trim();
+            if let Some((k, v)) = trimmed.split_once('=') {
+                match k.trim() {
+                    "created" => created = Some(v.trim().parse::<u64>().map_err(|_| WbaError::MalformedHeader)?),
+                    "expires" => expires = Some(v.trim().parse::<u64>().map_err(|_| WbaError::MalformedHeader)?),
+                    "alg" => alg = Some(unquote(v)?),
+                    "keyid" => keyid = Some(unquote(v)?),
+                    "tag" => tag = Some(unquote(v)?),
+                    "nonce" => nonce = Some(unquote(v)?),
+                    "body" => match v.trim() {
+                        "?1" => body = true,
+                        "?0" => body = false,
+                        _ => return Err(WbaError::MalformedHeader),
+                    },
+                    _ => {}
+                }
+            } else if trimmed == "body" {
+                body = true;
+            } else {
+                return Err(WbaError::MalformedHeader);
             }
         }
 
@@ -311,12 +335,13 @@ impl SignatureParams {
             keyid: keyid.ok_or(WbaError::MalformedHeader)?,
             tag: tag.ok_or(WbaError::MalformedHeader)?,
             nonce,
+            body,
         })
     }
 }
 
 /// Minimal HTTP request representation supporting RFC 9421 derived components and dictionary fields.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct HttpRequest {
     method: String,
     authority: String,
@@ -418,6 +443,247 @@ impl HttpRequest {
     fn format_signature_header(&self) -> String {
         self.signature.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(", ")
     }
+
+    fn format_signature_agent_header(&self) -> String {
+        self.signature_agent.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(", ")
+    }
+
+    /// Approximate total HTTP/1.1 header block size in bytes (request line + Host + headers).
+    fn total_header_bytes(&self) -> usize {
+        let mut total = self.method.len() + 1 + self.path.len() + " HTTP/1.1\r\n".len();
+        total += "Host: ".len() + self.authority.len() + 2;
+        for (k, v) in &self.headers {
+            total += k.len() + 2 + v.len() + 2;
+        }
+        if !self.signature_agent.is_empty() {
+            total += "Signature-Agent: ".len() + self.format_signature_agent_header().len() + 2;
+        }
+        if !self.signature_input.is_empty() {
+            total += "Signature-Input: ".len() + self.format_signature_input_header().len() + 2;
+        }
+        if !self.signature.is_empty() {
+            total += "Signature: ".len() + self.format_signature_header().len() + 2;
+        }
+        total + 2
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Minimal deterministic RFC 8949 CBOR codec for `application/http-signed-body+cbor`
+// (zero extra crate deps).
+//
+// CDDL (Section 5.3):
+//   http-signed-body = {
+//     ? "content-type": tstr,           ; present iff "payload" present
+//     ? "payload": bstr,                ; inner application payload
+//     "signatures": { + tstr => bstr }  ; label => raw binary sig bytes
+//   }
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HttpSignedBody {
+    content_type: Option<String>,
+    payload: Option<Vec<u8>>,
+    signatures: BTreeMap<String, Vec<u8>>,
+}
+
+fn cbor_encode_head(out: &mut Vec<u8>, major: u8, len: u64) {
+    let hi = major << 5;
+    if len <= 23 {
+        out.push(hi | (len as u8));
+    } else if len <= u8::MAX as u64 {
+        out.push(hi | 24);
+        out.push(len as u8);
+    } else if len <= u16::MAX as u64 {
+        out.push(hi | 25);
+        out.extend_from_slice(&(len as u16).to_be_bytes());
+    } else if len <= u32::MAX as u64 {
+        out.push(hi | 26);
+        out.extend_from_slice(&(len as u32).to_be_bytes());
+    } else {
+        out.push(hi | 27);
+        out.extend_from_slice(&len.to_be_bytes());
+    }
+}
+
+fn cbor_encode_tstr(out: &mut Vec<u8>, s: &str) {
+    cbor_encode_head(out, 3, s.len() as u64);
+    out.extend_from_slice(s.as_bytes());
+}
+
+fn cbor_encode_bstr(out: &mut Vec<u8>, b: &[u8]) {
+    cbor_encode_head(out, 2, b.len() as u64);
+    out.extend_from_slice(b);
+}
+
+/// RFC 8949 Section 4.2.1 bytewise lexicographic order for deterministic CBOR text keys:
+/// for ASCII/UTF-8 text strings with deterministic heads, shorter strings sort before longer ones,
+/// and equal-length strings sort lexicographically by bytes.
+fn cbor_key_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    a.len().cmp(&b.len()).then_with(|| a.as_bytes().cmp(b.as_bytes()))
+}
+
+struct CborDecoder<'a> {
+    buf: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> CborDecoder<'a> {
+    fn new(buf: &'a [u8]) -> Self {
+        Self { buf, pos: 0 }
+    }
+
+    fn read_byte(&mut self) -> Result<u8, WbaError> {
+        let b = *self.buf.get(self.pos).ok_or(WbaError::MalformedBody("unexpected EOF"))?;
+        self.pos += 1;
+        Ok(b)
+    }
+
+    fn read_exact(&mut self, n: usize) -> Result<&'a [u8], WbaError> {
+        let end = self.pos.checked_add(n).ok_or(WbaError::MalformedBody("length overflow"))?;
+        let slice = self.buf.get(self.pos..end).ok_or(WbaError::MalformedBody("unexpected EOF"))?;
+        self.pos = end;
+        Ok(slice)
+    }
+
+    /// Decode a deterministic CBOR header `(major, len)`, rejecting non-minimal encodings.
+    fn read_head(&mut self, expected_major: u8) -> Result<usize, WbaError> {
+        let first = self.read_byte()?;
+        let major = first >> 5;
+        let ai = first & 0x1f;
+        if major != expected_major {
+            return Err(WbaError::MalformedBody("unexpected CBOR major type"));
+        }
+        let val: u64 = match ai {
+            0..=23 => ai as u64,
+            24 => {
+                let v = self.read_byte()? as u64;
+                if v < 24 {
+                    return Err(WbaError::MalformedBody("non-deterministic CBOR integer"));
+                }
+                v
+            }
+            25 => {
+                let v = u16::from_be_bytes(self.read_exact(2)?.try_into().unwrap()) as u64;
+                if v <= u8::MAX as u64 {
+                    return Err(WbaError::MalformedBody("non-deterministic CBOR integer"));
+                }
+                v
+            }
+            26 => {
+                let v = u32::from_be_bytes(self.read_exact(4)?.try_into().unwrap()) as u64;
+                if v <= u16::MAX as u64 {
+                    return Err(WbaError::MalformedBody("non-deterministic CBOR integer"));
+                }
+                v
+            }
+            27 => {
+                let v = u64::from_be_bytes(self.read_exact(8)?.try_into().unwrap());
+                if v <= u32::MAX as u64 {
+                    return Err(WbaError::MalformedBody("non-deterministic CBOR integer"));
+                }
+                v
+            }
+            _ => return Err(WbaError::MalformedBody("unsupported CBOR additional info")),
+        };
+        usize::try_from(val).map_err(|_| WbaError::MalformedBody("length exceeds usize"))
+    }
+
+    fn read_tstr(&mut self) -> Result<String, WbaError> {
+        let len = self.read_head(3)?;
+        let bytes = self.read_exact(len)?;
+        std::str::from_utf8(bytes).map(str::to_string).map_err(|_| WbaError::MalformedBody("invalid UTF-8"))
+    }
+
+    fn read_bstr(&mut self) -> Result<Vec<u8>, WbaError> {
+        let len = self.read_head(2)?;
+        Ok(self.read_exact(len)?.to_vec())
+    }
+}
+
+impl HttpSignedBody {
+    fn encode_deterministic(&self) -> Result<Vec<u8>, WbaError> {
+        if self.content_type.is_some() != self.payload.is_some() {
+            return Err(WbaError::MalformedBody("content-type and payload must appear together"));
+        }
+        if self.signatures.is_empty() {
+            return Err(WbaError::MalformedBody("signatures map must be non-empty"));
+        }
+        let mut out = Vec::new();
+        let n_fields = if self.payload.is_some() { 3 } else { 1 };
+        cbor_encode_head(&mut out, 5, n_fields);
+        // RFC 8949 Section 4.2.1 key order: "payload" (7) < "signatures" (10) < "content-type" (12).
+        if let Some(payload) = &self.payload {
+            cbor_encode_tstr(&mut out, "payload");
+            cbor_encode_bstr(&mut out, payload);
+        }
+        cbor_encode_tstr(&mut out, "signatures");
+        let mut sig_keys: Vec<&String> = self.signatures.keys().collect();
+        sig_keys.sort_by(|a, b| cbor_key_cmp(a, b));
+        cbor_encode_head(&mut out, 5, sig_keys.len() as u64);
+        for k in sig_keys {
+            cbor_encode_tstr(&mut out, k);
+            cbor_encode_bstr(&mut out, &self.signatures[k]);
+        }
+        if let Some(ct) = &self.content_type {
+            cbor_encode_tstr(&mut out, "content-type");
+            cbor_encode_tstr(&mut out, ct);
+        }
+        Ok(out)
+    }
+
+    fn decode_deterministic(bytes: &[u8]) -> Result<Self, WbaError> {
+        let mut dec = CborDecoder::new(bytes);
+        let map_len = dec.read_head(5)?;
+        let mut prev_key: Option<String> = None;
+        let mut content_type = None;
+        let mut payload = None;
+        let mut signatures = None;
+
+        for _ in 0..map_len {
+            let key = dec.read_tstr()?;
+            if let Some(prev) = &prev_key
+                && cbor_key_cmp(prev, &key) != std::cmp::Ordering::Less
+            {
+                return Err(WbaError::MalformedBody("unsorted or duplicate CBOR map keys"));
+            }
+            prev_key = Some(key.clone());
+
+            match key.as_str() {
+                "payload" => payload = Some(dec.read_bstr()?),
+                "content-type" => content_type = Some(dec.read_tstr()?),
+                "signatures" => {
+                    let n_sigs = dec.read_head(5)?;
+                    if n_sigs == 0 {
+                        return Err(WbaError::MalformedBody("empty signatures map"));
+                    }
+                    let mut map = BTreeMap::new();
+                    let mut prev_sig_key: Option<String> = None;
+                    for _ in 0..n_sigs {
+                        let label = dec.read_tstr()?;
+                        if let Some(prev) = &prev_sig_key
+                            && cbor_key_cmp(prev, &label) != std::cmp::Ordering::Less
+                        {
+                            return Err(WbaError::MalformedBody("unsorted or duplicate signature keys"));
+                        }
+                        prev_sig_key = Some(label.clone());
+                        let sig_bytes = dec.read_bstr()?;
+                        map.insert(label, sig_bytes);
+                    }
+                    signatures = Some(map);
+                }
+                _ => return Err(WbaError::MalformedBody("unknown top-level CBOR key")),
+            }
+        }
+        if dec.pos != bytes.len() {
+            return Err(WbaError::MalformedBody("trailing bytes after CBOR map"));
+        }
+        if content_type.is_some() != payload.is_some() {
+            return Err(WbaError::MalformedBody("content-type and payload must appear together"));
+        }
+        let signatures = signatures.ok_or(WbaError::MalformedBody("missing signatures map"))?;
+        Ok(Self { content_type, payload, signatures })
+    }
 }
 
 fn decode_sf_byte_sequence(raw: &str) -> Result<Vec<u8>, WbaError> {
@@ -495,6 +761,7 @@ impl<'a> IhatPolicy<'a> {
             keyid: self.keyid.clone(),
             tag: TAG_WEB_BOT_AUTH.to_string(),
             nonce: None,
+            body: false,
         };
         let sig_base = req.signature_base(&params)?;
         let challenge_digest: ihat::ChallengeDigest = sha256(sig_base.as_bytes());
@@ -503,6 +770,37 @@ impl<'a> IhatPolicy<'a> {
             .map_err(|_| WbaError::InvalidProof)?;
         req.attach_signature(label, &params, &proof_bytes);
         Ok(())
+    }
+
+    /// Produce a body-carried (`;body`) VOLE-IHAT signature over `r_inner`, returning
+    /// `(params, raw_proof_bytes)` to place inside `application/http-signed-body+cbor`.
+    #[allow(clippy::too_many_arguments)]
+    fn sign_inner_for_body(
+        &self,
+        r_inner: &HttpRequest,
+        token: &ihat::Token,
+        show_index: ihat::ShowIndex,
+        covered: Vec<ComponentId>,
+        created: u64,
+        expires: u64,
+        rng: &mut (impl rand_core::CryptoRng + ?Sized),
+    ) -> Result<(SignatureParams, Vec<u8>), WbaError> {
+        let params = SignatureParams {
+            components: covered,
+            created,
+            expires,
+            alg: Some(ALG_VOLE_IHAT.to_string()),
+            keyid: self.keyid.clone(),
+            tag: TAG_WEB_BOT_AUTH.to_string(),
+            nonce: None,
+            body: true,
+        };
+        let sig_base = r_inner.signature_base(&params)?;
+        let challenge_digest: ihat::ChallengeDigest = sha256(sig_base.as_bytes());
+        let proof_bytes = token
+            .redeem_request(&self.config, &challenge_digest, show_index, rng)
+            .map_err(|_| WbaError::InvalidProof)?;
+        Ok((params, proof_bytes))
     }
 
     /// Verify a request-only VOLE-IHAT HTTP Message Signature with the pre-verification fast path.
@@ -518,6 +816,35 @@ impl<'a> IhatPolicy<'a> {
         zk_verify_calls: &mut usize,
     ) -> Result<ihat::Nullifier, WbaError> {
         let (params, sig_bytes) = req.parse_signature(label)?;
+        if params.body {
+            return Err(WbaError::HeaderBodyMismatch);
+        }
+        self.verify_parsed(
+            req,
+            label,
+            &params,
+            &sig_bytes,
+            now,
+            require_content_digest,
+            seen_nullifiers,
+            zk_verify_calls,
+        )
+    }
+
+    /// Core IHAT verification shared between header-carried (`R_wire`) and body-carried (`R_inner`)
+    /// modes (Section 5.1).
+    #[allow(clippy::too_many_arguments)]
+    fn verify_parsed(
+        &self,
+        req_view: &HttpRequest,
+        label: &str,
+        params: &SignatureParams,
+        sig_bytes: &[u8],
+        now: u64,
+        require_content_digest: bool,
+        seen_nullifiers: &mut HashSet<ihat::Nullifier>,
+        zk_verify_calls: &mut usize,
+    ) -> Result<ihat::Nullifier, WbaError> {
         if params.tag != TAG_WEB_BOT_AUTH {
             return Err(WbaError::WrongTag);
         }
@@ -530,7 +857,7 @@ impl<'a> IhatPolicy<'a> {
         if now < params.created || now > params.expires {
             return Err(WbaError::ExpiredOrNotYetValid);
         }
-        if !has_required_wba_authority_coverage(&params) {
+        if !has_required_wba_authority_coverage(params) {
             return Err(WbaError::MissingComponent("@authority".to_string()));
         }
         if require_content_digest {
@@ -538,31 +865,31 @@ impl<'a> IhatPolicy<'a> {
             if !params.components.contains(&cd_comp) {
                 return Err(WbaError::MissingComponent(cd_comp.serialize()));
             }
-            req.verify_content_digest()?;
+            req_view.verify_content_digest()?;
         }
         if let Some(expected_url) = &self.cohort_url {
             let sa_comp = ComponentId::dict_member("signature-agent", label);
             if !params.components.contains(&sa_comp) {
                 return Err(WbaError::MissingComponent(sa_comp.serialize()));
             }
-            if req.signature_agent.get(label).map(String::as_str) != Some(format!("\"{expected_url}\"").as_str()) {
+            if req_view.signature_agent.get(label).map(String::as_str) != Some(format!("\"{expected_url}\"").as_str()) {
                 return Err(WbaError::UnknownKeyId);
             }
         }
 
         // Pre-verification fast path: check nullifier BEFORE paying VOLEitH verification CPU.
         let unverified_nf =
-            ihat::parse_unverified_redeem_request(&self.config, &sig_bytes).map_err(|_| WbaError::InvalidProof)?;
+            ihat::parse_unverified_redeem_request(&self.config, sig_bytes).map_err(|_| WbaError::InvalidProof)?;
         if seen_nullifiers.contains(&unverified_nf) {
             return Err(WbaError::ReplayedNullifier);
         }
 
-        let sig_base = req.signature_base(&params)?;
+        let sig_base = req_view.signature_base(params)?;
         let challenge_digest: ihat::ChallengeDigest = sha256(sig_base.as_bytes());
 
         *zk_verify_calls += 1;
         let verified_nf =
-            ihat::finalize_redeem(&self.config, &sig_bytes, &challenge_digest).map_err(|_| WbaError::InvalidProof)?;
+            ihat::finalize_redeem(&self.config, sig_bytes, &challenge_digest).map_err(|_| WbaError::InvalidProof)?;
         debug_assert_eq!(verified_nf, unverified_nf);
 
         // Record nullifier only AFTER proof verification succeeds.
@@ -571,6 +898,164 @@ impl<'a> IhatPolicy<'a> {
         }
         Ok(verified_nf)
     }
+}
+
+/// Wrap `r_inner` and one or more `;body` signatures into a wire request (`R_wire`) carrying a
+/// deterministic `application/http-signed-body+cbor` body and RFC 9530 `Content-Digest`.
+fn wrap_body_carried_request(
+    r_inner: &HttpRequest,
+    body_sigs: Vec<(&str, SignatureParams, Vec<u8>)>,
+) -> Result<HttpRequest, WbaError> {
+    let mut signatures = BTreeMap::new();
+    let mut r_wire = HttpRequest::new(&r_inner.method, &r_inner.authority, &r_inner.path);
+    for (k, v) in &r_inner.headers {
+        if k != "content-type" && k != "content-digest" {
+            r_wire.headers.insert(k.clone(), v.clone());
+        }
+    }
+    for (label, params, raw_bytes) in body_sigs {
+        if !params.body {
+            return Err(WbaError::HeaderBodyMismatch);
+        }
+        r_wire.signature_input.insert(label.to_string(), params.serialize());
+        signatures.insert(label.to_string(), raw_bytes);
+    }
+    let (content_type, payload) = if let Some(ct) = r_inner.headers.get("content-type") {
+        (Some(ct.clone()), Some(r_inner.body.clone()))
+    } else {
+        (None, None)
+    };
+    let envelope = HttpSignedBody { content_type, payload, signatures };
+    let wire_cbor = envelope.encode_deterministic()?;
+    r_wire.set_header("content-type", CONTENT_TYPE_SIGNED_BODY);
+    r_wire.set_body_with_content_digest(wire_cbor);
+    Ok(r_wire)
+}
+
+/// Verify a body-carried request (`R_wire`), optionally checking a header-carried prononymous
+/// `platform` signature first, then strictly decoding the deterministic CBOR envelope,
+/// reconstructing `R_inner`, and verifying each `;body` IHAT label against `policies`.
+#[allow(clippy::too_many_arguments)]
+fn verify_body_carried_request(
+    r_wire: &HttpRequest,
+    policies: &BTreeMap<&str, &IhatPolicy<'_>>,
+    platform_check: Option<(&str, &[u8; 32], &str, &str)>,
+    now: u64,
+    require_inner_content_type_and_digest: bool,
+    seen_nullifiers: &mut BTreeMap<String, HashSet<ihat::Nullifier>>,
+    zk_verify_calls: &mut usize,
+) -> Result<(HttpRequest, BTreeMap<String, ihat::Nullifier>), WbaError> {
+    if r_wire.body.len() > MAX_SIGNED_BODY_BYTES {
+        return Err(WbaError::BodyTooLarge);
+    }
+    if r_wire.headers.get("content-type").map(String::as_str) != Some(CONTENT_TYPE_SIGNED_BODY) {
+        return Err(WbaError::MalformedBody("wrong wire content-type"));
+    }
+    if r_wire.headers.contains_key("content-digest") {
+        r_wire.verify_content_digest()?;
+    }
+
+    // Parse all Signature-Input entries upfront to check header vs. body invariants.
+    let mut parsed_inputs: BTreeMap<String, SignatureParams> = BTreeMap::new();
+    for (label, raw) in &r_wire.signature_input {
+        parsed_inputs.insert(label.clone(), SignatureParams::parse(raw)?);
+    }
+
+    // Verify cheap outer header-carried `platform` signature against `R_wire` BEFORE ZKP verify.
+    if let Some((plat_label, plat_secret, expected_url, expected_keyid)) = platform_check {
+        let (plat_params, plat_sig) = r_wire.parse_signature(plat_label)?;
+        if plat_params.body {
+            return Err(WbaError::HeaderBodyMismatch);
+        }
+        if plat_params.tag != TAG_WEB_BOT_AUTH || plat_params.keyid != expected_keyid {
+            return Err(WbaError::UnknownKeyId);
+        }
+        if now < plat_params.created || now > plat_params.expires {
+            return Err(WbaError::ExpiredOrNotYetValid);
+        }
+        if !plat_params.components.contains(&ComponentId::derived_or_field("content-digest"))
+            || !plat_params.components.contains(&ComponentId::dict_member("signature-agent", plat_label))
+        {
+            return Err(WbaError::InvalidOuterComposition("platform must cover content-digest and signature-agent"));
+        }
+        if r_wire.signature_agent.get(plat_label).map(String::as_str) != Some(format!("\"{expected_url}\"").as_str()) {
+            return Err(WbaError::UnknownKeyId);
+        }
+        for (lbl, p) in &parsed_inputs {
+            if p.body && !plat_params.components.contains(&ComponentId::dict_member("signature-input", lbl)) {
+                return Err(WbaError::InvalidOuterComposition(
+                    "platform must cover signature-input for each ;body label",
+                ));
+            }
+        }
+        r_wire.verify_content_digest()?;
+        let expected_sig = demo_operator_sign(plat_secret, &r_wire.signature_base(&plat_params)?);
+        if plat_sig.as_slice() != expected_sig {
+            return Err(WbaError::InvalidProof);
+        }
+    }
+
+    // Strictly decode deterministic CBOR envelope and enforce exact label bijection.
+    let envelope = HttpSignedBody::decode_deterministic(&r_wire.body)?;
+    for (label, params) in &parsed_inputs {
+        let in_header = r_wire.signature.contains_key(label);
+        let in_body = envelope.signatures.contains_key(label);
+        if in_header && in_body {
+            return Err(WbaError::HeaderBodyMismatch);
+        }
+        if params.body && (!in_body || in_header) {
+            return Err(WbaError::HeaderBodyMismatch);
+        }
+        if !params.body && in_body {
+            return Err(WbaError::HeaderBodyMismatch);
+        }
+    }
+    for label in envelope.signatures.keys() {
+        if !parsed_inputs.get(label).is_some_and(|p| p.body) {
+            return Err(WbaError::HeaderBodyMismatch);
+        }
+    }
+
+    // Reconstruct R_inner with inner Content-Type and freshly computed inner Content-Digest.
+    let mut r_inner = HttpRequest::new(&r_wire.method, &r_wire.authority, &r_wire.path);
+    for (k, v) in &r_wire.headers {
+        if k != "content-type" && k != "content-digest" {
+            r_inner.headers.insert(k.clone(), v.clone());
+        }
+    }
+    if let (Some(ct), Some(payload)) = (envelope.content_type, envelope.payload) {
+        r_inner.set_header("content-type", &ct);
+        r_inner.set_body_with_content_digest(payload);
+    }
+
+    // Verify each `;body` IHAT label over R_inner.
+    let mut verified_nfs = BTreeMap::new();
+    for (&label, &policy) in policies {
+        let params = parsed_inputs.get(label).ok_or(WbaError::MissingSignatureLabel)?;
+        if !params.body {
+            return Err(WbaError::HeaderBodyMismatch);
+        }
+        if require_inner_content_type_and_digest
+            && !params.components.contains(&ComponentId::derived_or_field("content-type"))
+        {
+            return Err(WbaError::MissingComponent("\"content-type\"".to_string()));
+        }
+        let sig_bytes = envelope.signatures.get(label).ok_or(WbaError::MissingSignatureLabel)?;
+        let store = seen_nullifiers.entry(label.to_string()).or_default();
+        let nf = policy.verify_parsed(
+            &r_inner,
+            label,
+            params,
+            sig_bytes,
+            now,
+            require_inner_content_type_and_digest,
+            store,
+            zk_verify_calls,
+        )?;
+        verified_nfs.insert(label.to_string(), nf);
+    }
+
+    Ok((r_inner, verified_nfs))
 }
 
 // ---------------------------------------------------------------------------
@@ -649,6 +1134,7 @@ fn rfc_primitives_kats() {
         keyid: "test-key-rsa-pss".to_string(),
         tag: TAG_WEB_BOT_AUTH.to_string(),
         nonce: None,
+        body: false,
     };
     let expected = concat!(
         "\"@method\": POST\n",
@@ -946,6 +1432,7 @@ fn wba_composed_prononymous_and_anonymous_signatures() {
         keyid: platform_keyid.to_string(),
         tag: TAG_WEB_BOT_AUTH.to_string(),
         nonce: None,
+        body: false,
     };
     let platform_base = req.signature_base(&platform_params).unwrap();
     let platform_sig = demo_operator_sign(&platform_secret, &platform_base);
@@ -989,4 +1476,286 @@ fn wba_composed_prononymous_and_anonymous_signatures() {
 
     let sig_input_hdr = req.format_signature_input_header();
     assert!(sig_input_hdr.contains("platform=(") && sig_input_hdr.contains("user=("));
+}
+
+#[test]
+fn wba_body_carried_pace_bootstraps_mole_act() {
+    let mut rng = UnwrapErr(SysRng);
+
+    // 1. Setup AnchorSet (IHAT endorsement) and Moderator (ACT credentials).
+    let ihat_ctx_iss: ihat::Context = *b"anchor-2026-12  ";
+    let ihat_ctx_red: ihat::Context = *b"mod.example/iss ";
+    let anchor_sks: Vec<ihat::SecretKey> = (0..4).map(|_| ihat::SecretKey::generate(&mut rng)).collect();
+    let anchor_pks: Vec<ihat::PublicKey> =
+        anchor_sks.iter().map(|sk| ihat::PublicKey::new(sk.public_key().as_bytes())).collect();
+    let anchors = ihat::AnchorSet::new(&anchor_pks).unwrap();
+    let ihat_policy = IhatPolicy::new(&anchor_pks, &anchors, ihat_ctx_iss, ihat_ctx_red, 1, None);
+
+    let (pend_ihat, ireq) = ihat::issue_request(&ihat_ctx_iss, &mut rng);
+    let iresp = ihat::issue_response(&anchor_sks[3], &ireq, &ihat_ctx_iss).unwrap();
+    let endorsement = pend_ihat.finalize_issue(&anchor_pks[3], &iresp).unwrap();
+
+    let act_ctx_iss: act::Context = *b"mod-credits-2026";
+    let act_sk = act::SecretKey::generate(&mut rng);
+    let act_pk = act::PublicKey::new(act_sk.public_key().as_bytes());
+    let initial_credits: act::Credits = 100;
+
+    // 2. Construct inner request R_inner: POST /mole/issue with ACT IssueRequest payload.
+    let (pending_act, act_issue_req) = act::issue_request(initial_credits, &act_ctx_iss, &mut rng).unwrap();
+    let mut r_inner = HttpRequest::new("POST", "moderator.example.com", "/mole/issue");
+    r_inner.set_header("content-type", "application/mole-issuance-request");
+    r_inner.set_body_with_content_digest(act_issue_req.clone());
+
+    let created = 1765500000;
+    let expires = 1765500300;
+    let now = 1765500010;
+    let user_covered = vec![
+        ComponentId::derived_or_field("@authority"),
+        ComponentId::derived_or_field("@method"),
+        ComponentId::derived_or_field("@path"),
+        ComponentId::derived_or_field("content-type"),
+        ComponentId::derived_or_field("content-digest"),
+    ];
+    let (user_params, raw_ihat_proof) =
+        ihat_policy.sign_inner_for_body(&r_inner, &endorsement, 0, user_covered, created, expires, &mut rng).unwrap();
+    assert!(user_params.body);
+    assert_eq!(raw_ihat_proof.len(), 12379);
+
+    // 3. Wrap R_inner + raw binary VOLE-IHAT proof into deterministic CBOR wire request R_wire,
+    //    then attach prononymous PACE `platform` signature in the HTTP Signature header.
+    let mut r_wire =
+        wrap_body_carried_request(&r_inner, vec![("user", user_params.clone(), raw_ihat_proof.clone())]).unwrap();
+
+    let platform_secret = [0x99u8; 32];
+    let platform_url = "https://platform.example";
+    let platform_keyid = "platform-key-1";
+    let sign_platform = |req: &mut HttpRequest| {
+        req.set_signature_agent("platform", platform_url);
+        let plat_params = SignatureParams {
+            components: vec![
+                ComponentId::derived_or_field("@authority"),
+                ComponentId::derived_or_field("@method"),
+                ComponentId::derived_or_field("@path"),
+                ComponentId::derived_or_field("content-type"),
+                ComponentId::derived_or_field("content-digest"),
+                ComponentId::dict_member("signature-agent", "platform"),
+                ComponentId::dict_member("signature-input", "user"),
+            ],
+            created,
+            expires,
+            alg: Some(ALG_DEMO_OPERATOR.to_string()),
+            keyid: platform_keyid.to_string(),
+            tag: TAG_WEB_BOT_AUTH.to_string(),
+            nonce: None,
+            body: false,
+        };
+        let plat_sig = demo_operator_sign(&platform_secret, &req.signature_base(&plat_params).unwrap());
+        req.attach_signature("platform", &plat_params, &plat_sig);
+    };
+    sign_platform(&mut r_wire);
+
+    // Key benefit: total HTTP headers stay well under 1 KB (passing unmodified 8 KB Nginx/Apache
+    // proxies) and raw binary CBOR saves >4 KB vs. base64 header encoding (16,515 B).
+    assert!(
+        r_wire.total_header_bytes() < 1024,
+        "expected <1 KB headers in body-carried PACE mode, got {} B",
+        r_wire.total_header_bytes()
+    );
+    assert!(!r_wire.signature.contains_key("user"), ";body signature must not appear in Signature header");
+    assert_eq!(r_wire.body.len() - act_issue_req.len() - raw_ihat_proof.len(), 80);
+
+    let policies = BTreeMap::from([("user", &ihat_policy)]);
+    let plat_check = Some(("platform", &platform_secret, platform_url, platform_keyid));
+    let mut seen: BTreeMap<String, HashSet<ihat::Nullifier>> = BTreeMap::new();
+    let mut zk_calls = 0usize;
+
+    // Attack 1: Tampering wire CBOR body without updating outer platform signature fails BEFORE
+    // running VOLEitH (0 ZK calls).
+    let mut tampered_wire = r_wire.clone();
+    tampered_wire.body[0] ^= 0x01;
+    assert_eq!(
+        verify_body_carried_request(&tampered_wire, &policies, plat_check, now, true, &mut seen, &mut zk_calls),
+        Err(WbaError::ContentDigestMismatch)
+    );
+    assert_eq!(zk_calls, 0);
+
+    // Attack 2: Attacker swaps inner ACT IssueRequest payload AND re-signs outer platform ->
+    // VOLE-IHAT verification fails over R_inner and does NOT record nullifier.
+    let (_, evil_act_req) = act::issue_request(initial_credits, &act_ctx_iss, &mut rng).unwrap();
+    let mut evil_inner = r_inner.clone();
+    evil_inner.set_body_with_content_digest(evil_act_req);
+    let mut swapped_payload =
+        wrap_body_carried_request(&evil_inner, vec![("user", user_params.clone(), raw_ihat_proof.clone())]).unwrap();
+    sign_platform(&mut swapped_payload);
+    assert_eq!(
+        verify_body_carried_request(&swapped_payload, &policies, plat_check, now, true, &mut seen, &mut zk_calls),
+        Err(WbaError::InvalidProof)
+    );
+    assert_eq!(zk_calls, 1);
+    assert!(seen.values().all(HashSet::is_empty));
+
+    // Attack 3: Attacker swaps inner Content-Type AND re-signs outer platform -> VOLE-IHAT fails.
+    let mut evil_ct_inner = r_inner.clone();
+    evil_ct_inner.set_header("content-type", "application/octet-stream");
+    let mut swapped_ct =
+        wrap_body_carried_request(&evil_ct_inner, vec![("user", user_params.clone(), raw_ihat_proof.clone())]).unwrap();
+    sign_platform(&mut swapped_ct);
+    assert_eq!(
+        verify_body_carried_request(&swapped_ct, &policies, plat_check, now, true, &mut seen, &mut zk_calls),
+        Err(WbaError::InvalidProof)
+    );
+    assert_eq!(zk_calls, 2);
+
+    // Attack 4: Header/body confusion — putting a `;body` signature into `Signature` header fails
+    // immediately (0 ZK calls).
+    let mut dup_header = r_wire.clone();
+    dup_header.signature.insert("user".to_string(), format!(":{}:", base64_encode(&raw_ihat_proof, false)));
+    assert_eq!(
+        verify_body_carried_request(&dup_header, &policies, plat_check, now, true, &mut seen, &mut zk_calls),
+        Err(WbaError::HeaderBodyMismatch)
+    );
+    assert_eq!(zk_calls, 2);
+
+    // Attack 5: Downgrade — stripping `;body` and replaying the raw bytes in `Signature` header on
+    // `r_inner` fails VOLE-IHAT because `;body` is bound into `@signature-params`.
+    let mut downgraded = r_inner.clone();
+    let mut downgraded_params = user_params.clone();
+    downgraded_params.body = false;
+    downgraded.attach_signature("user", &downgraded_params, &raw_ihat_proof);
+    let mut dg_seen = HashSet::new();
+    let mut dg_calls = 0usize;
+    assert_eq!(
+        ihat_policy.verify_request(&downgraded, "user", now, true, &mut dg_seen, &mut dg_calls),
+        Err(WbaError::InvalidProof)
+    );
+
+    // Attack 6: Strict deterministic CBOR rejections (trailing bytes, non-minimal length, unknown key).
+    let mut trailing = r_wire.body.clone();
+    trailing.push(0x00);
+    assert!(matches!(HttpSignedBody::decode_deterministic(&trailing), Err(WbaError::MalformedBody(_))));
+    let non_minimal = [0xb8, 0x01, 0x6a]; // map(1) encoded with 1-byte uint8 instead of 0xa1
+    assert!(matches!(HttpSignedBody::decode_deterministic(&non_minimal), Err(WbaError::MalformedBody(_))));
+
+    // 4. Legitimate verification unwraps R_inner, records nullifier, issues MOLE ACT credential,
+    //    and spends natively in MOLE (100 -> 75).
+    let (unwrapped, nfs) =
+        verify_body_carried_request(&r_wire, &policies, plat_check, now, true, &mut seen, &mut zk_calls).unwrap();
+    assert_eq!(zk_calls, 3);
+    assert_eq!(unwrapped.headers.get("content-type").map(String::as_str), Some("application/mole-issuance-request"));
+    assert_eq!(unwrapped.body, act_issue_req);
+    assert!(seen["user"].contains(&nfs["user"]));
+
+    // Replay caught on pre-verification nullifier fast path (0 extra ZK calls).
+    assert_eq!(
+        verify_body_carried_request(&r_wire, &policies, plat_check, now, true, &mut seen, &mut zk_calls),
+        Err(WbaError::ReplayedNullifier)
+    );
+    assert_eq!(zk_calls, 3);
+
+    // Complete MOLE ACT issuance and native spend.
+    let act_resp = act::issue_response(&act_sk, &unwrapped.body, initial_credits, &act_ctx_iss).unwrap();
+    let act_token = pending_act.finalize_issue(&act_pk, &act_resp).unwrap();
+    let cd: act::ChallengeDigest = sha256(b"body-bootstrapped-mole-spend-1");
+    let (pend_spend, spend_req) = act_token.spend_request(&act_pk, 30, &act_ctx_iss, &cd, &mut rng).unwrap();
+    let spend_res = act::spend_response(&act_sk, &spend_req, &act_ctx_iss, &cd, 5).unwrap();
+    let next_token = pend_spend.finalize_spend(&act_pk, &spend_res.response).unwrap();
+    assert_eq!(next_token.balance(), Some(75));
+}
+
+#[test]
+fn wba_body_carried_stacked_pace_bodyless_session() {
+    let mut rng = UnwrapErr(SysRng);
+
+    // Two distinct AnchorSets / contexts: workload-scoped + user-scoped (PACE multi-scope stack).
+    let w_ctx_iss: ihat::Context = *b"work-epoch-2026 ";
+    let w_ctx_red: ihat::Context = *b"origin.ex/work  ";
+    let w_sks: Vec<ihat::SecretKey> = (0..2).map(|_| ihat::SecretKey::generate(&mut rng)).collect();
+    let w_pks: Vec<ihat::PublicKey> = w_sks.iter().map(|sk| ihat::PublicKey::new(sk.public_key().as_bytes())).collect();
+    let w_anchors = ihat::AnchorSet::new(&w_pks).unwrap();
+    let w_policy = IhatPolicy::new(&w_pks, &w_anchors, w_ctx_iss, w_ctx_red, 2, None);
+    let (wp, wreq) = ihat::issue_request(&w_ctx_iss, &mut rng);
+    let w_tok = wp.finalize_issue(&w_pks[0], &ihat::issue_response(&w_sks[0], &wreq, &w_ctx_iss).unwrap()).unwrap();
+
+    let u_ctx_iss: ihat::Context = *b"user-epoch-2026 ";
+    let u_ctx_red: ihat::Context = *b"origin.ex/user  ";
+    let u_sks: Vec<ihat::SecretKey> = (0..2).map(|_| ihat::SecretKey::generate(&mut rng)).collect();
+    let u_pks: Vec<ihat::PublicKey> = u_sks.iter().map(|sk| ihat::PublicKey::new(sk.public_key().as_bytes())).collect();
+    let u_anchors = ihat::AnchorSet::new(&u_pks).unwrap();
+    let u_policy = IhatPolicy::new(&u_pks, &u_anchors, u_ctx_iss, u_ctx_red, 2, None);
+    let (up, ureq) = ihat::issue_request(&u_ctx_iss, &mut rng);
+    let u_tok = up.finalize_issue(&u_pks[1], &ihat::issue_response(&u_sks[1], &ureq, &u_ctx_iss).unwrap()).unwrap();
+
+    // Bodyless POST /wba/session (no inner content-type or payload).
+    let r_inner = HttpRequest::new("POST", "origin.example.com", "/wba/session");
+    let created = 1765500000;
+    let expires = 1765500300;
+    let now = 1765500025;
+    let target_comps = vec![
+        ComponentId::derived_or_field("@authority"),
+        ComponentId::derived_or_field("@method"),
+        ComponentId::derived_or_field("@path"),
+    ];
+    let (w_params, w_bytes) =
+        w_policy.sign_inner_for_body(&r_inner, &w_tok, 0, target_comps.clone(), created, expires, &mut rng).unwrap();
+    let (u_params, u_bytes) =
+        u_policy.sign_inner_for_body(&r_inner, &u_tok, 0, target_comps, created, expires, &mut rng).unwrap();
+
+    let mut r_wire =
+        wrap_body_carried_request(&r_inner, vec![("workload", w_params, w_bytes), ("user", u_params, u_bytes)])
+            .unwrap();
+
+    // Prononymous platform signature covers wire Content-Digest + both anonymous Signature-Input entries.
+    let platform_secret = [0x77u8; 32];
+    let platform_url = "https://platform.example";
+    let platform_keyid = "platform-key-1";
+    r_wire.set_signature_agent("platform", platform_url);
+    let plat_params = SignatureParams {
+        components: vec![
+            ComponentId::derived_or_field("@authority"),
+            ComponentId::derived_or_field("@method"),
+            ComponentId::derived_or_field("@path"),
+            ComponentId::derived_or_field("content-type"),
+            ComponentId::derived_or_field("content-digest"),
+            ComponentId::dict_member("signature-agent", "platform"),
+            ComponentId::dict_member("signature-input", "workload"),
+            ComponentId::dict_member("signature-input", "user"),
+        ],
+        created,
+        expires,
+        alg: Some(ALG_DEMO_OPERATOR.to_string()),
+        keyid: platform_keyid.to_string(),
+        tag: TAG_WEB_BOT_AUTH.to_string(),
+        nonce: None,
+        body: false,
+    };
+    let plat_sig = demo_operator_sign(&platform_secret, &r_wire.signature_base(&plat_params).unwrap());
+    r_wire.attach_signature("platform", &plat_params, &plat_sig);
+
+    // Even with TWO stacked PQ VOLE-IHAT proofs (~24.8 KB raw binary vs. >33 KB base64), total
+    // HTTP headers remain under 1 KB!
+    assert!(
+        r_wire.total_header_bytes() < 1024,
+        "expected <1 KB headers for triple-stacked PACE, got {} B",
+        r_wire.total_header_bytes()
+    );
+    assert!(r_wire.body.len() < 25 * 1024);
+
+    let policies = BTreeMap::from([("workload", &w_policy), ("user", &u_policy)]);
+    let plat_check = Some(("platform", &platform_secret, platform_url, platform_keyid));
+    let mut seen = BTreeMap::new();
+    let mut zk_calls = 0usize;
+
+    let (unwrapped, nfs) =
+        verify_body_carried_request(&r_wire, &policies, plat_check, now, false, &mut seen, &mut zk_calls).unwrap();
+    assert_eq!(zk_calls, 2);
+    assert!(unwrapped.body.is_empty());
+    assert!(!unwrapped.headers.contains_key("content-type"));
+    assert_eq!(nfs.len(), 2);
+
+    // Replaying catches workload nullifier on fast path with 0 extra ZK calls.
+    assert_eq!(
+        verify_body_carried_request(&r_wire, &policies, plat_check, now, false, &mut seen, &mut zk_calls),
+        Err(WbaError::ReplayedNullifier)
+    );
+    assert_eq!(zk_calls, 2);
 }
