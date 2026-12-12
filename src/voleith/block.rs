@@ -150,6 +150,7 @@ pub(crate) mod imp {
     pub fn clmul_hh(a: Inner, b: Inner) -> Inner {
         unsafe { _mm_clmulepi64_si128::<0x11>(a, b) }
     }
+    #[allow(dead_code)]
     #[inline(always)]
     pub fn clmul_lh(a: Inner, b: Inner) -> Inner {
         unsafe { _mm_clmulepi64_si128::<0x10>(a, b) }
@@ -252,6 +253,7 @@ pub(crate) mod imp {
     pub fn clmul_hh(a: Inner, b: Inner) -> Inner {
         clmul64(a[1], b[1])
     }
+    #[allow(dead_code)]
     #[inline(always)]
     pub fn clmul_lh(a: Inner, b: Inner) -> Inner {
         clmul64(a[0], b[1])
@@ -376,6 +378,7 @@ impl Block {
         Block(imp::clmul_hh(a.0, b.0))
     }
     /// a.lo * b.hi
+    #[cfg(test)]
     #[inline(always)]
     pub fn clmul_lh(a: Block, b: Block) -> Block {
         Block(imp::clmul_lh(a.0, b.0))

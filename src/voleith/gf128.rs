@@ -39,18 +39,24 @@ impl Wide {
 
     #[inline(always)]
     pub fn mul(a: Block, b: Block) -> Wide {
-        Wide {
-            lo: Block::clmul_ll(a, b),
-            mid: Block::clmul_lh(a, b) ^ Block::clmul_hl(a, b),
-            hi: Block::clmul_hh(a, b),
-        }
+        // 3-multiply Karatsuba: (a.lo ^ a.hi)(b.lo ^ b.hi) ^ lo ^ hi = a.lo*b.hi ^ a.hi*b.lo.
+        let lo = Block::clmul_ll(a, b);
+        let hi = Block::clmul_hh(a, b);
+        let mid = Block::clmul_ll(a ^ a.shr64(), b ^ b.shr64()) ^ lo ^ hi;
+        Wide { lo, mid, hi }
     }
 
     #[inline(always)]
     pub fn add_mul(&mut self, a: Block, b: Block) {
-        self.lo ^= Block::clmul_ll(a, b);
-        self.mid ^= Block::clmul_lh(a, b) ^ Block::clmul_hl(a, b);
-        self.hi ^= Block::clmul_hh(a, b);
+        let p = Self::mul(a, b);
+        self.lo ^= p.lo;
+        self.mid ^= p.mid;
+        self.hi ^= p.hi;
+    }
+
+    #[inline(always)]
+    pub fn xor(self, other: Wide) -> Wide {
+        Wide { lo: self.lo ^ other.lo, mid: self.mid ^ other.mid, hi: self.hi ^ other.hi }
     }
 
     #[inline(always)]

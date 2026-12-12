@@ -55,7 +55,8 @@ use core::marker::PhantomData;
 use block::Block;
 use hash::{Shake128, Shake128X4};
 use params::{
-    COMMIT_CHECK_BYTES, Layout, QS_CHALLENGE_BYTES, QS_PROOF_BYTES, VOLE_CHECK_CHALLENGE_BYTES, VOLE_CHECK_PROOF_BYTES,
+    COMMIT_CHECK_BYTES, DEFAULT_QS_DEGREE, Layout, MAX_QS_DEGREE, QS_CHALLENGE_BYTES, VOLE_CHECK_CHALLENGE_BYTES,
+    VOLE_CHECK_PROOF_BYTES, extra_grind_bits_for_degree,
 };
 pub use params::{Em128f, ParamSet};
 use qs::Qs;
@@ -88,6 +89,14 @@ pub trait Relation {
     /// uniform secret) and adds bytes to the proof.
     const REUSE_CRT_WITNESS: bool = false;
 
+    /// Maximum QuickSilver constraint degree (in `2..=MAX_QS_DEGREE`). Defaults to 9.
+    const QS_DEGREE: usize = DEFAULT_QS_DEGREE;
+
+    /// Additional zero bits required in the `H3` grinding output beyond `128 - DELTA_BITS`.
+    /// Defaults to the smallest value keeping `QS_DEGREE / 2^(128 + EXTRA_GRIND_BITS) <= 9 / 2^128`
+    /// (0 for `QS_DEGREE <= 9`, 2 for `QS_DEGREE = 32`), adding zero proof bytes.
+    const EXTRA_GRIND_BITS: usize = extra_grind_bits_for_degree(Self::QS_DEGREE);
+
     /// Length of the witness.
     fn witness_bytes(&self) -> usize;
 
@@ -104,7 +113,7 @@ pub trait Relation {
 
 /// The proof layout of the relation for a witness length.
 pub const fn layout<R: Relation + ?Sized>(witness_bytes: usize) -> Layout {
-    Layout::new::<R::Params>(witness_bytes, R::REUSE_CRT_WITNESS)
+    Layout::with_degree::<R::Params>(witness_bytes, R::REUSE_CRT_WITNESS, R::QS_DEGREE)
 }
 
 /// The length of a proof of the relation for a witness length.
@@ -198,6 +207,15 @@ fn finish_chal2<R: Relation>(
 /// Whether the bits of Delta beyond `DELTA_BITS` are zero.
 fn grinding_ok<P: ParamSet>(delta: &[u8; 16]) -> bool {
     u128::from_le_bytes(*delta) >> P::DELTA_BITS == 0
+}
+
+/// Whether the low `bits` (in `0..=32`) of the extra `H3` output bytes are zero.
+fn extra_grinding_ok(extra: &[u8; 4], bits: usize) -> bool {
+    if bits == 0 {
+        return true;
+    }
+    let mask = if bits == 32 { u32::MAX } else { (1u32 << bits) - 1 };
+    u32::from_le_bytes(*extra) & mask == 0
 }
 
 /// The prover's state between [`vole_gen`] and [`prove_commit`].
@@ -304,7 +322,11 @@ pub fn prove_commit<R: Relation>(
     }
     let chal2 = finish_chal2(h2, inst, delayed_instance, chal2_binder, corr);
 
-    let mut qs = qs::Prover::new(&witness, &pv.v[..p.witness_rows], &chal2);
+    const {
+        assert!(R::QS_DEGREE >= 2 && R::QS_DEGREE <= MAX_QS_DEGREE);
+        assert!(R::EXTRA_GRIND_BITS <= 32);
+    }
+    let mut qs = qs::Prover::new(&witness, &pv.v[..p.witness_rows], p.qs_degree, &chal2);
     inst.constraints(&mut qs, &chal2);
     let qs_check = qs.prove(&pv.u_mask, &pv.v_mask, &mut proof[p.off_qs_proof..p.off_open]);
 
@@ -323,11 +345,13 @@ pub fn prove_commit<R: Relation>(
             b
         });
         g.update([&c[0], &c[1], &c[2], &c[3]]);
-        let mut d = [[0u8; 16]; 4];
+        let mut d = [[0u8; 20]; 4];
         let [d0, d1, d2, d3] = &mut d;
         g.squeeze([d0, d1, d2, d3]);
-        for (i, delta) in d.iter().enumerate() {
-            if !grinding_ok::<R::Params>(delta) {
+        for (i, out) in d.iter().enumerate() {
+            let delta: &[u8; 16] = out[..16].try_into().unwrap();
+            let extra: &[u8; 4] = out[16..20].try_into().unwrap();
+            if !grinding_ok::<R::Params>(delta) || !extra_grinding_ok(extra, R::EXTRA_GRIND_BITS) {
                 continue;
             }
             if bavc::open::<R::Params>(&pv.com, delta, &mut proof[p.off_open..p.off_delta]) {
@@ -405,16 +429,17 @@ pub fn verify_commit<R: Relation>(inst: &R, pending: PendingVerification<'_, R>,
         *q ^= vv.delta & Block::mask(((corr[i / 8] >> (i % 8)) & 1) as u64);
     }
 
-    let qs_proof = &proof[p.off_qs_proof..p.off_qs_proof + QS_PROOF_BYTES];
-    let mut qs = qs::Verifier::new(&vv.q[..p.witness_rows], vv.delta, &chal2);
+    let qs_proof = &proof[p.off_qs_proof..p.off_qs_proof + p.qs_proof_bytes];
+    let mut qs = qs::Verifier::new(&vv.q[..p.witness_rows], vv.delta, p.qs_degree, &chal2);
     inst.constraints(&mut qs, &chal2);
     let qs_check = qs.verify(&vv.q_mask, qs_proof);
 
     let delta_bytes = &proof[p.off_delta..p.off_delta + 16];
     let mut h3 = Shake128::new();
     h3.update(&chal2).update(&qs_check).update(qs_proof).update(&proof[p.off_ctr..p.off_ctr + 4]).update_byte(11);
-    let delta_check: [u8; 16] = h3.finalize();
-    delta_check == delta_bytes
+    let h3_out: [u8; 20] = h3.finalize();
+    let extra: &[u8; 4] = h3_out[16..20].try_into().unwrap();
+    &h3_out[..16] == delta_bytes && extra_grinding_ok(extra, R::EXTRA_GRIND_BITS)
 }
 
 #[cfg(test)]
@@ -586,6 +611,60 @@ mod tests {
         assert_eq!(Layout::new::<Em128s>(847, false).proof_bytes, 12013 + 160);
         assert_eq!(proof_bytes::<Toy<Em128f, 32, false>>(32) - proof_bytes::<Toy<Em128f, 32, true>>(32), 256);
         assert_eq!(proof_bytes::<Toy<Em128s, 32, false>>(32) - proof_bytes::<Toy<Em128s, 32, true>>(32), 160);
+        // Degree-32 layout adds 55 * (32 - 9) = 1265 fixed bytes over degree 9.
+        assert_eq!(Layout::with_degree::<Em128f>(532, true, 32).proof_bytes, 4185 + 17 * 532);
+        assert_eq!(Layout::with_degree::<Em128s>(532, true, 32).proof_bytes, 3961 + 11 * 532);
+        assert_eq!(extra_grind_bits_for_degree(9), 0);
+        assert_eq!(extra_grind_bits_for_degree(16), 1);
+        assert_eq!(extra_grind_bits_for_degree(32), 2);
+    }
+
+    #[test]
+    fn roundtrip_degree_32_and_extra_grinding() {
+        struct Toy32<P, const EXTRA: usize>(bool, PhantomData<P>);
+        impl<P: ParamSet, const EXTRA: usize> Relation for Toy32<P, EXTRA> {
+            type Params = P;
+            const DST: Dst = *b"toy32\0\0";
+            const REUSE_CRT_WITNESS: bool = true;
+            const QS_DEGREE: usize = 32;
+            const EXTRA_GRIND_BITS: usize = EXTRA;
+            fn witness_bytes(&self) -> usize {
+                16
+            }
+            fn hash_instance(&self, h: &mut Shake128) {
+                h.update_byte(u8::from(self.0));
+            }
+            fn constraints<Q: Qs>(&self, q: &mut Q, _chal2: &[u8; QS_CHALLENGE_BYTES]) {
+                for i in 0..128 {
+                    let b = q.witness_bit(i);
+                    q.add_bit_constraint(&b);
+                }
+                // Degree-32 AND of the first 32 witness bits equals self.0.
+                let l1: [Q::Bit<1>; 32] = core::array::from_fn(|i| q.witness_bit(i));
+                let l2: [Q::Bit<2>; 16] = core::array::from_fn(|i| q.bit_mul(&l1[2 * i], &l1[2 * i + 1]));
+                let l4: [Q::Bit<4>; 8] = core::array::from_fn(|i| q.bit_mul(&l2[2 * i], &l2[2 * i + 1]));
+                let l8: [Q::Bit<8>; 4] = core::array::from_fn(|i| q.bit_mul(&l4[2 * i], &l4[2 * i + 1]));
+                let l16: [Q::Bit<16>; 2] = core::array::from_fn(|i| q.bit_mul(&l8[2 * i], &l8[2 * i + 1]));
+                let l32: Q::Bit<32> = q.bit_mul(&l16[0], &l16[1]);
+                let err = q.bit_add(&l32, &q.bit_const::<32>(self.0));
+                q.add_constraint::<32>(&q.bit_to_val(&err));
+            }
+        }
+
+        let mut w = [0xffu8; 16];
+        for (all_one, byte0) in [(true, 0xff), (false, 0xfe)] {
+            w[0] = byte0;
+            let pf = prove(&Toy32::<Em128f, 2>(all_one, PhantomData), &w, &[3; 16]);
+            assert!(verify(&Toy32::<Em128f, 2>(all_one, PhantomData), &pf));
+            assert!(!verify(&Toy32::<Em128f, 2>(!all_one, PhantomData), &pf));
+            let ps = prove(&Toy32::<Em128s, 2>(all_one, PhantomData), &w, &[4; 16]);
+            assert!(verify(&Toy32::<Em128s, 2>(all_one, PhantomData), &ps));
+            assert!(!verify(&Toy32::<Em128s, 2>(!all_one, PhantomData), &ps));
+        }
+        // Verifier enforces EXTRA_GRIND_BITS: a proof ground with 0 extra bits fails a 16-bit check.
+        let unground = prove(&Toy32::<Em128f, 0>(false, PhantomData), &w, &[5; 16]);
+        assert!(verify(&Toy32::<Em128f, 0>(false, PhantomData), &unground));
+        assert!(!verify(&Toy32::<Em128f, 16>(false, PhantomData), &unground));
     }
 
     /// Toy relation for voleith test vectors: knowledge of w with w[2k] * w[2k + 1] = x[k] in

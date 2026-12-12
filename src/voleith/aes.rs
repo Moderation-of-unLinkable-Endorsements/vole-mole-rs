@@ -183,7 +183,6 @@ mod imp {
             RoundKeys { keys }
         }
 
-        #[cfg(test)]
         #[inline(always)]
         pub fn encrypt(&self, b: Block) -> Block {
             let k = &self.keys;
@@ -322,7 +321,6 @@ mod imp {
 
 pub use imp::{encrypt_many, keygen_ctr};
 
-#[cfg(test)]
 impl RoundKeys {
     /// Fill `out` with CTR output for counters `ctr`, `ctr + 1`, ... and tweak `tweak`.
     pub fn ctr(&self, iv: Block, tweak: u32, ctr: u32, out: &mut [Block]) {

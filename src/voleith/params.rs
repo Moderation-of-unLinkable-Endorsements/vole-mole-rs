@@ -20,19 +20,32 @@ use crate::voleith::bavc::HASH_LEN;
 use crate::voleith::crt::Crt;
 use crate::voleith::crt_tables::{em128f, em128s};
 
-/// Number of masks: QS_DEGREE - 1 for QuickSilver plus 4 for the VOLE check.
-pub const N_MASK: usize = 12;
-/// QuickSilver degree.
-pub const QS_DEGREE: usize = 9;
+/// Default QuickSilver degree (matches FAEST v3 / 2-state Keccak-p[800, 12]).
+pub const DEFAULT_QS_DEGREE: usize = 9;
+/// Alias for [`DEFAULT_QS_DEGREE`].
+#[cfg(test)]
+pub const QS_DEGREE: usize = DEFAULT_QS_DEGREE;
+/// Number of CRT VOLE masks reserved for the KOS consistency check.
+pub const KOS_MASKS: usize = 4;
+/// Maximum supported QuickSilver degree (`n_mask = qs_degree + 3 <= 64` fits in a `u64` gate hash).
+pub const MAX_QS_DEGREE: usize = 64 - (KOS_MASKS - 1);
 /// Number of CRT multiplication gates (the same for every parameter set).
 pub const N_MULT: usize = 312;
 pub const N_MULT_BYTES: usize = N_MULT.div_ceil(8);
-pub const CMULT_BYTES: usize = N_MASK * N_MULT_BYTES;
 pub const VOLE_CHECK_PROOF_BYTES: usize = 64;
 pub const VOLE_CHECK_CHALLENGE_BYTES: usize = 8 * 16 + 8;
-pub const QS_PROOF_BYTES: usize = (QS_DEGREE - 1) * 16;
 pub const QS_CHALLENGE_BYTES: usize = 3 * 16 + 8;
 pub const COMMIT_CHECK_BYTES: usize = 32;
+
+/// Smallest number of extra `H3` grinding zero bits `e` so that `qs_degree / 2^(128 + e)` does not
+/// exceed the default `DEFAULT_QS_DEGREE / 2^128` per-query QuickSilver soundness error.
+pub const fn extra_grind_bits_for_degree(qs_degree: usize) -> usize {
+    let mut e = 0;
+    while qs_degree > (DEFAULT_QS_DEGREE << e) {
+        e += 1;
+    }
+    e
+}
 
 /// A FAEST v3 VOLEitH parameter set at the 128-bit security level, with CRT VOLE masks.
 ///
@@ -114,6 +127,12 @@ const _: () = {
 pub struct Layout {
     pub witness_bytes: usize,
     pub witness_rows: usize,
+    /// Maximum QuickSilver constraint degree.
+    pub qs_degree: usize,
+    /// Number of CRT VOLE masks (`qs_degree - 1` for QuickSilver plus 4 for KOS).
+    pub n_mask: usize,
+    /// Length of the QuickSilver proof (`(qs_degree - 1) * 16` bytes).
+    pub qs_proof_bytes: usize,
     /// Rows corrected across trees (witness bits, plus 128 separate CRT label rows when
     /// `reuse_crt_witness` is `false`).
     pub corr_rows: usize,
@@ -139,29 +158,38 @@ pub struct Layout {
 }
 
 impl Layout {
+    #[cfg(test)]
     pub const fn new<P: ParamSet>(witness_bytes: usize, reuse_crt_witness: bool) -> Layout {
+        Self::with_degree::<P>(witness_bytes, reuse_crt_witness, DEFAULT_QS_DEGREE)
+    }
+
+    pub const fn with_degree<P: ParamSet>(witness_bytes: usize, reuse_crt_witness: bool, qs_degree: usize) -> Layout {
+        assert!(qs_degree >= 2 && qs_degree <= MAX_QS_DEGREE, "qs_degree must be in 2..=61");
         if reuse_crt_witness {
             assert!(
                 witness_bytes >= 16,
                 "REUSE_CRT_WITNESS requires at least 16 witness bytes for the 128 CRT label rows"
             );
         }
+        let n_mask = (qs_degree - 1) + KOS_MASKS;
+        let cmult_bytes = n_mask * N_MULT_BYTES;
+        let qs_proof_bytes = (qs_degree - 1) * 16;
         let witness_rows = witness_bytes * 8;
         let label_bytes = if reuse_crt_witness { 0 } else { 16 };
         let label_row_offset = if reuse_crt_witness { 0 } else { witness_rows };
         let corr_bytes = witness_bytes + label_bytes;
         let corr_rows = corr_bytes * 8;
-        let vole_rows = corr_rows + N_MASK * P::MAX_USED_K;
+        let vole_rows = corr_rows + n_mask * P::MAX_USED_K;
         let rows_padded = vole_rows.div_ceil(256) * 256;
         let col_blocks = rows_padded / 128;
         let extra_bytes = vole_rows.div_ceil(8) - corr_bytes;
 
         let off_corrections = 0;
         let off_cmult = off_corrections + corr_bytes * (P::TAU - 1);
-        let off_vole_check = off_cmult + CMULT_BYTES;
+        let off_vole_check = off_cmult + cmult_bytes;
         let off_correction = off_vole_check + VOLE_CHECK_PROOF_BYTES;
         let off_qs_proof = off_correction + witness_bytes;
-        let off_open = off_qs_proof + QS_PROOF_BYTES;
+        let off_open = off_qs_proof + qs_proof_bytes;
         let off_delta = off_open + P::OPEN_BYTES;
         let off_iv_pre = off_delta + 16;
         let off_ctr = off_iv_pre + 16;
@@ -169,6 +197,9 @@ impl Layout {
         Layout {
             witness_bytes,
             witness_rows,
+            qs_degree,
+            n_mask,
+            qs_proof_bytes,
             corr_rows,
             corr_bytes,
             label_row_offset,
