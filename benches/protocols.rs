@@ -113,6 +113,7 @@ fn bench_blind_sign(c: &mut Criterion) {
     let sk = blind_sign::IssueKey::new(&filled(0x60));
     let vk = sk.verify_key();
     let msg = [0x10; 32];
+    let cd = [0x30; blind_sign::CHALLENGE_DIGEST_BYTES];
 
     let mut rng = UnwrapErr(SysRng);
     let mut g = c.benchmark_group("blind_sign");
@@ -129,19 +130,19 @@ fn bench_blind_sign(c: &mut Criterion) {
                 let (p, req) = blind_sign::issue_request(vk, &msg, &mut rng);
                 (p, blind_sign::issue_response(&sk, &req).unwrap())
             },
-            |(p, resp)| black_box(p.finalize_issue(vk, &resp).unwrap()),
+            |(p, resp)| black_box(p.finalize_issue(vk, &resp, &cd).unwrap()),
             BatchSize::SmallInput,
         )
     });
     g.bench_function("FinalizeIssueFromBytes", |b| {
         b.iter_batched(
             || blind_sign::PendingBlindSignature::from_bytes(&pending_bytes).unwrap(),
-            |p| black_box(p.finalize_issue(vk, &resp).unwrap()),
+            |p| black_box(p.finalize_issue(vk, &resp, &cd).unwrap()),
             BatchSize::SmallInput,
         )
     });
-    let sig = pending.finalize_issue(vk, &resp).unwrap();
-    g.bench_function("Verify", |b| b.iter(|| black_box(blind_sign::verify(vk, &msg, &sig)).unwrap()));
+    let sig = pending.finalize_issue(vk, &resp, &cd).unwrap();
+    g.bench_function("Verify", |b| b.iter(|| black_box(blind_sign::verify(vk, &msg, &sig, &cd)).unwrap()));
     g.finish();
 }
 

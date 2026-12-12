@@ -34,14 +34,17 @@
 //! let sk = blind_sign::IssueKey::new(&sk_bytes);
 //! let vk = blind_sign::VerifyKey::new(sk.verify_key().as_bytes());
 //!
+//! // Client and Verifier agree on the digest of the challenge that triggered redemption.
+//! let challenge_digest = [1; blind_sign::CHALLENGE_DIGEST_BYTES];
+//!
 //! // Issue.
 //! let msg = b"hello";
 //! let (pending, request) = blind_sign::issue_request(&vk, msg, &mut rng);
 //! let response = blind_sign::issue_response(&sk, &request).unwrap();
-//! let sig = pending.finalize_issue(&vk, &response).unwrap();
+//! let sig = pending.finalize_issue(&vk, &response, &challenge_digest).unwrap();
 //!
 //! // Verify.
-//! blind_sign::verify(&vk, msg, &sig).expect("valid signature");
+//! blind_sign::verify(&vk, msg, &sig, &challenge_digest).expect("valid signature");
 //! ```
 //!
 //! [PoMFRIT]: https://ia.cr/2026/109
@@ -69,12 +72,14 @@ crate::keypair::define_keypair!("Issuer");
 pub const VERSION: u8 = 0;
 pub const ISSUE_REQUEST_BYTES: usize = M;
 pub const ISSUE_RESPONSE_BYTES: usize = N;
+pub const CHALLENGE_DIGEST_BYTES: usize = 32;
 const REFRESHER_BYTES: usize = 32;
 const SEED_BYTES: usize = 32;
 const PENDING_PREFIX_BYTES: usize = SEED_BYTES + uov::PUBLIC_KEY_DIGEST_BYTES;
 
 pub type IssueRequest = [u8; ISSUE_REQUEST_BYTES];
 pub type IssueResponse = [u8; ISSUE_RESPONSE_BYTES];
+pub type ChallengeDigest = [u8; CHALLENGE_DIGEST_BYTES];
 type Refresher = [u8; REFRESHER_BYTES];
 type Seed = [u8; SEED_BYTES];
 
@@ -110,7 +115,8 @@ impl std::error::Error for Error {}
 
 // The PoMFRIT relation (Algorithm 2):
 //
-//   Instance: h (UOV target), P (UOV public key)
+//   Instance: h (UOV target), P (UOV public key), challenge digest (bound to the proof, but not
+//             used in the constraint)
 //   Witness:  r (target mask), s (UOV preimage)
 //   Constraint: P(s) = h + r
 //
@@ -126,6 +132,7 @@ const WITNESS_BYTES: usize = WIT_OFF_S + N;
 struct SigRelation<'a> {
     vk: &'a uov::PublicKey,
     h: Target,
+    challenge_digest: ChallengeDigest,
 }
 
 impl Relation for SigRelation<'_> {
@@ -150,7 +157,7 @@ impl Relation for SigRelation<'_> {
     }
 
     fn hash_instance(&self, h: &mut Shake128) {
-        h.update(self.vk.digest()).update(&self.h);
+        h.update(self.vk.digest()).update(&self.h).update(&self.challenge_digest);
     }
 
     fn constraints<Q: Qs>(&self, q: &mut Q, chal2: &[u8; QS_CHALLENGE_BYTES]) {
@@ -273,6 +280,13 @@ impl PendingBlindSignature {
     }
 
     /// Deserialize a pending signature.
+    ///
+    /// The first step of proof generation is not serialized and is recomputed when
+    /// [`Self::finalize_issue`] is called on the restored state.
+    ///
+    /// **Warning:** Treat the serialized state as single-use. Finalizing the same pending
+    /// signature more than once, even from separate restorations, can compromise unlinkability.
+    /// Once finalization succeeds, do not restore or reuse the stored state.
     ///
     /// Returns [`Error::InvalidEncoding`] if `bytes` is shorter than the 64-byte fixed prefix.
     pub fn from_bytes(mut bytes: &[u8]) -> Result<Self, Error> {
