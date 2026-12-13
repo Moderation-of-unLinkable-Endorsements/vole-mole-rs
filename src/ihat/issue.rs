@@ -34,6 +34,7 @@ impl Relation for IssueRelation {
     // The witness starts with the 16-byte uniform commitment opening `r` that is never revealed
     // and is thus safe to reuse for this purpose.
     const REUSE_CRT_WITNESS: bool = true;
+    const QS_DEGREE: usize = OUTPUT_DEGREE;
 
     fn witness_bytes(&self) -> usize {
         ISSUE_WITNESS_BYTES
@@ -62,7 +63,7 @@ pub(super) fn encode_issue_witness(nf_key: &NfKey, ctx_iss: &Context, r: &Openin
 
 pub(super) const ISSUE_PROOF_BYTES: usize = voleith::proof_bytes::<IssueRelation>(ISSUE_WITNESS_BYTES);
 pub const ISSUE_REQUEST_BYTES: usize = M + ISSUE_PROOF_BYTES;
-const _: () = assert!(ISSUE_PROOF_BYTES == 6864);
+const _: () = assert!(ISSUE_PROOF_BYTES == 6429);
 
 /// Generate an issue request for the issuance context. Returns the Client's pending token and the
 /// request to send to the Anchor.

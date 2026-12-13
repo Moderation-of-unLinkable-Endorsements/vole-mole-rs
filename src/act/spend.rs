@@ -96,6 +96,7 @@ impl Relation for SpendRelation<'_> {
     // The witness starts with the 16-byte uniform commitment opening `r` that is never revealed
     // and is thus safe to reuse for this purpose.
     const REUSE_CRT_WITNESS: bool = true;
+    const QS_DEGREE: usize = OUTPUT_DEGREE;
 
     fn witness_bytes(&self) -> usize {
         SPEND_WITNESS_BYTES
@@ -198,7 +199,7 @@ pub(super) fn encode_spend_witness(st: &SpendState, d: Credits, ctx_iss: &Contex
 pub(super) const SPEND_PROOF_BYTES: usize = voleith::proof_bytes::<SpendRelation>(SPEND_WITNESS_BYTES);
 pub const SPEND_REQUEST_BYTES: usize = NF_BYTES + CREDIT_BYTES + COMMITMENT_BYTES + SPEND_PROOF_BYTES;
 pub const SPEND_RESPONSE_BYTES: usize = CREDIT_BYTES + N;
-const _: () = assert!(SPEND_PROOF_BYTES == 17319);
+const _: () = assert!(SPEND_PROOF_BYTES == 13484);
 
 const REQ_OFF_D: usize = NF_BYTES;
 const REQ_OFF_C_NEXT: usize = REQ_OFF_D + CREDIT_BYTES;

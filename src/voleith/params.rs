@@ -22,9 +22,6 @@ use crate::voleith::crt_tables::{em128f, em128s};
 
 /// Default QuickSilver degree (matches FAEST v3 / 2-state Keccak-p[800, 12]).
 pub const DEFAULT_QS_DEGREE: usize = 9;
-/// Alias for [`DEFAULT_QS_DEGREE`].
-#[cfg(test)]
-pub const QS_DEGREE: usize = DEFAULT_QS_DEGREE;
 /// Number of CRT VOLE masks reserved for the KOS consistency check.
 pub const KOS_MASKS: usize = 4;
 /// Maximum supported QuickSilver degree (`n_mask = qs_degree + 3 <= 64` fits in a `u64` gate hash).

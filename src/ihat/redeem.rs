@@ -102,6 +102,7 @@ impl Relation for RedeemRelation<'_> {
     // The witness starts with the 16-byte uniform commitment opening `r` that is never revealed
     // and is thus safe to reuse for this purpose.
     const REUSE_CRT_WITNESS: bool = true;
+    const QS_DEGREE: usize = OUTPUT_DEGREE;
 
     fn witness_bytes(&self) -> usize {
         redeem_witness_bytes(self.0.anchors.len())
@@ -166,7 +167,7 @@ pub const fn redeem_request_bytes(num_anchors: usize) -> usize {
     NF_BYTES + redeem_proof_bytes(num_anchors)
 }
 
-const _: () = assert!(redeem_proof_bytes(64) == 12474);
+const _: () = assert!(redeem_proof_bytes(64) == 10339);
 
 impl Token {
     /// Generate a redemption request for `config` and `show_index`. `challenge_digest` binds the
