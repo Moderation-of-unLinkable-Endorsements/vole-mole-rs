@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::circuit::keccak800::{NUM_COMMITTED_STATES, SEGMENT_START};
 use crate::kat::*;
+use crate::voleith::gf128::{EMBED_BASIS, Wide, mul};
 use crate::voleith::params::QS_DEGREE;
 
 fn spend_witness(tok: &Token, p: &PendingSpend, d: Credits, ctx_iss: &Context) -> Vec<u8> {
@@ -27,6 +28,7 @@ fn spend_witness(tok: &Token, p: &PendingSpend, d: Credits, ctx_iss: &Context) -
         t: tok.t,
         r: tok.r,
         x: tok.x,
+        is_init: tok.is_init,
         s: tok.s,
         nf_next: p.nf,
         t_next: p.t,
@@ -131,7 +133,6 @@ fn generate_kat() -> Value {
             "nf": hex(&nf),
             "r": hex(&r),
             "commitment": hex(&commit(&nf, &kat.ctx_iss, 0, &r)),
-            "issue_witness": hex(&issue::encode_issue_witness(&nf, &kat.ctx_iss, &r)),
             "issue_request": hex(&request),
             "issue_response": hex(&response),
             "spends": spends,
@@ -148,8 +149,7 @@ fn generate_kat() -> Value {
         "voleith_params": params_name::<VoleithParams>(),
         "qs_degree": QS_DEGREE,
         "committed_states": &SEGMENT_START[1..=NUM_COMMITTED_STATES],
-        "issue_witness_bytes": issue::ISSUE_WITNESS_BYTES,
-        "issue_proof_bytes": ISSUE_PROOF_BYTES,
+        "issue_request_bytes": ISSUE_REQUEST_BYTES,
         "spend_witness_bytes": spend::SPEND_WITNESS_BYTES,
         "spend_proof_bytes": SPEND_PROOF_BYTES,
         "cases": cases,
@@ -159,9 +159,6 @@ fn generate_kat() -> Value {
 #[test]
 fn act_kat_is_generated() {
     check_or_regenerate("act_kat.json", &generate_kat(), &|key, _| match key {
-        "issue_request" => {
-            Some((COMMITMENT_BYTES, voleith::layout::<issue::IssueRelation>(issue::ISSUE_WITNESS_BYTES)))
-        }
         "spend_request" => Some((
             NF_BYTES + CREDIT_BYTES + COMMITMENT_BYTES,
             voleith::layout::<spend::SpendRelation>(spend::SPEND_WITNESS_BYTES),
@@ -218,16 +215,16 @@ fn issue_negative_cases() {
     too_long.push(0);
     assert_eq!(issue_response(&sk, &too_long, &ctx, t_init), Err(Error::InvalidRequest));
 
-    // Wrong issuance context.
-    assert_eq!(issue_response(&sk, &req, &wrong_ctx, t_init), Err(Error::InvalidRequest));
-
-    // Commitment and proof byte tampering.
-    for pos in [0, COMMITMENT_BYTES - 1, COMMITMENT_BYTES, COMMITMENT_BYTES + ISSUE_PROOF_BYTES / 2, req.len() - 1] {
+    // Response signed for a different issuance context or tampered commitment fails finalize_issue.
+    let wrong_ctx_resp = issue_response(&sk, &req, &wrong_ctx, t_init).unwrap();
+    assert_eq!(pending.finalize_issue(sk.public_key(), &wrong_ctx_resp).unwrap_err(), Error::InvalidResponse);
+    for pos in [0, COMMITMENT_BYTES - 1] {
         let mut tampered = req.clone();
         tampered[pos] ^= 1;
+        let tampered_resp = issue_response(&sk, &tampered, &ctx, t_init).unwrap();
         assert_eq!(
-            issue_response(&sk, &tampered, &ctx, t_init),
-            Err(Error::InvalidRequest),
+            pending.finalize_issue(sk.public_key(), &tampered_resp).unwrap_err(),
+            Error::InvalidResponse,
             "tampered issue byte {pos}"
         );
     }
@@ -248,6 +245,147 @@ fn issue_negative_cases() {
         assert_eq!(pending.finalize_issue(sk.public_key(), &bad_resp).unwrap_err(), Error::InvalidResponse);
     }
     assert!(pending.finalize_issue(sk.public_key(), &resp).is_ok());
+}
+
+/// Plain GF(2^128) evaluator for `Qs` constraints, used to verify `SpendRelation` soundness directly.
+struct EvalQs {
+    bits: Vec<Block>,
+    unsatisfied: usize,
+}
+
+impl EvalQs {
+    const ONE: Block = Block::from_u128_const(1);
+
+    fn from_bytes(witness: &[u8]) -> Self {
+        let bits = (0..8 * witness.len())
+            .map(|i| if (witness[i / 8] >> (i % 8)) & 1 == 1 { Self::ONE } else { Block::ZERO })
+            .collect();
+        EvalQs { bits, unsatisfied: 0 }
+    }
+}
+
+impl Qs for EvalQs {
+    type Bit<const D: usize> = Block;
+    type Val<const D: usize> = Block;
+
+    fn witness_bit(&self, i: usize) -> Block {
+        self.bits[i]
+    }
+    fn bit_const<const D: usize>(&self, b: bool) -> Block {
+        if b { Self::ONE } else { Block::ZERO }
+    }
+    fn bit_add<const D: usize>(&self, a: &Block, b: &Block) -> Block {
+        *a ^ *b
+    }
+    fn bit_add_one<const D: usize>(&self, a: &Block) -> Block {
+        *a ^ Self::ONE
+    }
+    fn bit_lift<const D: usize, const E: usize>(&self, a: &Block) -> Block {
+        *a
+    }
+    fn bit_mul<const A: usize, const B: usize, const C: usize>(&self, a: &Block, b: &Block) -> Block {
+        mul(*a, *b)
+    }
+    fn bit_to_val<const D: usize>(&self, a: &Block) -> Block {
+        *a
+    }
+    fn bit_val_mul<const A: usize, const B: usize, const C: usize>(&self, a: &Block, b: &Block) -> Block {
+        mul(*a, *b)
+    }
+    fn val_const<const D: usize>(&self, c: Block) -> Block {
+        c
+    }
+    fn val_add<const D: usize>(&self, a: &Block, b: &Block) -> Block {
+        *a ^ *b
+    }
+    fn val_lift<const D: usize, const E: usize>(&self, a: &Block) -> Block {
+        *a
+    }
+    fn val_mul<const A: usize, const B: usize, const C: usize>(&self, a: &Block, b: &Block) -> Block {
+        mul(*a, *b)
+    }
+    fn val_scale<const D: usize>(&self, c: Block, a: &Block) -> Block {
+        mul(c, *a)
+    }
+    fn combine8<const D: usize>(&self, bits: &[Block; 8]) -> Block {
+        let mut acc = Wide::from(bits[0]);
+        for j in 1..8 {
+            acc.add_mul(bits[j], EMBED_BASIS[j]);
+        }
+        acc.reduce()
+    }
+    fn add_constraint<const D: usize>(&mut self, x: &Block) {
+        assert!(D <= QS_DEGREE);
+        if !x.is_zero() {
+            self.unsatisfied += 1;
+        }
+    }
+}
+
+#[test]
+fn proof_free_issue_soundness() {
+    let sk = SecretKey::new(&[0x51; SECRET_KEY_BYTES]);
+    let pk = sk.public_key();
+    let ctx1: Context = *b"act-ctx-pf-00001";
+    let ctx2: Context = *b"act-ctx-pf-00002";
+    let chal2 = [0x42u8; QS_CHALLENGE_BYTES];
+    let nf: Nullifier = filled(0x11);
+    let r: Opening = filled(0x22);
+    let nf_next: Nullifier = filled(0x71);
+    let r_next: Opening = filled(0x82);
+
+    // 1. Malicious client commits t != 0 at issuance and gets Tag(c, is_init=1, t_init, ctx1) signed.
+    //    Neither claiming is_init=true (fails b_init * t = 0) nor is_init=false (fails Tag signature)
+    //    satisfies SpendRelation.
+    for bad_t in [1u64, 1 << 31, 1 << 63, u64::MAX - 10] {
+        let c_bad = commit(&nf, &ctx1, bad_t, &r);
+        let resp = issue_response(&sk, &c_bad, &ctx1, 10).unwrap();
+        let s: Preimage = resp[CREDIT_BYTES..].try_into().unwrap();
+        let t_next = bad_t + 10 - 1;
+        let c_next = commit(&nf_next, &ctx1, t_next, &r_next);
+        let rel = spend::SpendRelation { pk: pk.uov(), nf, d: 1, c_next, ctx_iss: ctx1 };
+        for claimed_init in [true, false] {
+            let st = spend::SpendState { nf, t: bad_t, r, x: 10, is_init: claimed_init, s, nf_next, t_next, r_next };
+            let w = spend::encode_spend_witness(&st, 1, &ctx1);
+            let mut q = EvalQs::from_bytes(&w);
+            rel.constraints(&mut q, &chal2);
+            assert!(q.unsatisfied > 0, "bad_t={bad_t}, claimed_init={claimed_init} must fail");
+        }
+    }
+
+    // 2. Cross-context attack: client commits ctx2 inside c, gets it signed under ctx1.
+    //    Cannot spend under either ctx1 (Com mismatch) or ctx2 (Tag mismatch).
+    let c_ctx2 = commit(&nf, &ctx2, 0, &r);
+    let resp = issue_response(&sk, &c_ctx2, &ctx1, 10).unwrap();
+    let s: Preimage = resp[CREDIT_BYTES..].try_into().unwrap();
+    for spend_ctx in [ctx1, ctx2] {
+        let c_next = commit(&nf_next, &spend_ctx, 9, &r_next);
+        let rel = spend::SpendRelation { pk: pk.uov(), nf, d: 1, c_next, ctx_iss: spend_ctx };
+        let st = spend::SpendState { nf, t: 0, r, x: 10, is_init: true, s, nf_next, t_next: 9, r_next };
+        let w = spend::encode_spend_witness(&st, 1, &spend_ctx);
+        let mut q = EvalQs::from_bytes(&w);
+        rel.constraints(&mut q, &chal2);
+        assert!(q.unsatisfied > 0, "cross-context spend must fail");
+    }
+
+    // 3. Honest initial token satisfies constraints, and unused flag padding bits are rejected.
+    let c_ok = commit(&nf, &ctx1, 0, &r);
+    let resp = issue_response(&sk, &c_ok, &ctx1, 10).unwrap();
+    let s: Preimage = resp[CREDIT_BYTES..].try_into().unwrap();
+    let c_next = commit(&nf_next, &ctx1, 9, &r_next);
+    let rel = spend::SpendRelation { pk: pk.uov(), nf, d: 1, c_next, ctx_iss: ctx1 };
+    let st = spend::SpendState { nf, t: 0, r, x: 10, is_init: true, s, nf_next, t_next: 9, r_next };
+    let w_ok = spend::encode_spend_witness(&st, 1, &ctx1);
+    let mut q = EvalQs::from_bytes(&w_ok);
+    rel.constraints(&mut q, &chal2);
+    assert_eq!(q.unsatisfied, 0);
+    for bit in 1..8 {
+        let mut w_bad = w_ok.clone();
+        w_bad[spend::SPEND_WIT_OFF_FLAGS] ^= 1 << bit;
+        let mut q = EvalQs::from_bytes(&w_bad);
+        rel.constraints(&mut q, &chal2);
+        assert!(q.unsatisfied > 0, "flag bit {bit} must be constrained");
+    }
 }
 
 #[test]
@@ -432,6 +570,13 @@ fn serialization_roundtrip_and_validation() {
     let token_bytes = token.to_bytes();
     assert_eq!(Token::from_bytes(&token_bytes[..TOKEN_BYTES - 1]).unwrap_err(), Error::InvalidEncoding);
     assert_eq!(Token::from_bytes(&[0u8; TOKEN_BYTES + 1]).unwrap_err(), Error::InvalidEncoding);
+    let init_off = NF_BYTES + CREDIT_BYTES + R_BYTES + CREDIT_BYTES;
+    let mut bad_flag = token_bytes;
+    bad_flag[init_off] = 2;
+    assert_eq!(Token::from_bytes(&bad_flag).unwrap_err(), Error::InvalidEncoding);
+    let mut bad_init_credit = token_bytes;
+    bad_init_credit[NF_BYTES] = 1;
+    assert_eq!(Token::from_bytes(&bad_init_credit).unwrap_err(), Error::InvalidEncoding);
     let token2 = Token::from_bytes(&token_bytes).unwrap();
     assert_eq!(token2.to_bytes(), token_bytes);
     assert_eq!(token2.credit(), 0);

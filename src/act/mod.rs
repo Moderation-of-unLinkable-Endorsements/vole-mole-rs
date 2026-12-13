@@ -55,7 +55,7 @@
 mod issue;
 mod spend;
 
-pub use issue::{ISSUE_PROOF_BYTES, ISSUE_REQUEST_BYTES, issue_request, issue_response};
+pub use issue::{ISSUE_REQUEST_BYTES, issue_request, issue_response};
 pub use spend::{
     SPEND_PROOF_BYTES, SPEND_REQUEST_BYTES, SPEND_RESPONSE_BYTES, parse_unverified_spend_request, spend_response,
 };
@@ -99,7 +99,7 @@ pub const ISSUE_RESPONSE_BYTES: usize = CREDIT_BYTES + N;
 pub type IssueResponse = [u8; ISSUE_RESPONSE_BYTES];
 pub type SpendResponse = [u8; SPEND_RESPONSE_BYTES];
 /// Length of a serialized [`Token`].
-pub const TOKEN_BYTES: usize = NF_BYTES + CREDIT_BYTES + R_BYTES + CREDIT_BYTES + N;
+pub const TOKEN_BYTES: usize = NF_BYTES + CREDIT_BYTES + R_BYTES + CREDIT_BYTES + 1 + N;
 /// Length of a serialized [`PendingToken`].
 pub const PENDING_TOKEN_BYTES: usize = NF_BYTES + R_BYTES;
 /// Length of a serialized [`PendingSpend`].
@@ -107,7 +107,6 @@ pub const PENDING_SPEND_BYTES: usize = NF_BYTES + CREDIT_BYTES + R_BYTES;
 type Opening = [u8; R_BYTES];
 
 const COM_DST: Dst = make_dst(b"rata", VERSION, b'c', b'0');
-const ISSUE_PROOF_DST: Dst = make_dst(b"rata", VERSION, b'i', b'0');
 const ISSUE_SEED_DST: Dst = make_dst(b"rata", VERSION, b's', b'0');
 const SPEND_COMBINE_DST: Dst = make_dst(b"rata", VERSION, b'l', b'0');
 const SPEND_PROOF_DST: Dst = make_dst(b"rata", VERSION, b'p', b'0');
@@ -150,6 +149,9 @@ const COM_OFF_T: usize = COM_OFF_CTX + CTX_BYTES;
 const COM_OFF_NF: usize = COM_OFF_T + CREDIT_BYTES;
 const TAG_OFF_C: usize = 7 + 25;
 const TAG_OFF_X: usize = TAG_OFF_C + COMMITMENT_BYTES;
+const TAG_OFF_CTX: usize = TAG_OFF_X + CREDIT_BYTES;
+const TAG_OFF_INIT: usize = TAG_OFF_CTX + CTX_BYTES;
+const _: () = assert!(TAG_OFF_INIT < keccak800::STATE_BYTES);
 
 fn com_state(nf: &Nullifier, ctx_iss: &Context, t: Credits, r: &Opening) -> State {
     let mut s = [0u8; 100];
@@ -161,11 +163,13 @@ fn com_state(nf: &Nullifier, ctx_iss: &Context, t: Credits, r: &Opening) -> Stat
     s
 }
 
-fn tag_state(c: &Commitment, x: Credits) -> State {
+fn tag_state(c: &Commitment, is_init: bool, x: Credits, ctx_iss: &Context) -> State {
     let mut s = [0u8; 100];
     s[..7].copy_from_slice(&TAG_DST);
     s[TAG_OFF_C..][..COMMITMENT_BYTES].copy_from_slice(c);
     s[TAG_OFF_X..][..CREDIT_BYTES].copy_from_slice(&x.to_le_bytes());
+    s[TAG_OFF_CTX..][..CTX_BYTES].copy_from_slice(ctx_iss);
+    s[TAG_OFF_INIT] = u8::from(is_init);
     s
 }
 
@@ -175,18 +179,29 @@ pub(crate) fn commit(nf: &Nullifier, ctx_iss: &Context, t: Credits, r: &Opening)
     keccak800::keccak_p800(com_state(nf, ctx_iss, t, r))[..COMMITMENT_BYTES].try_into().unwrap()
 }
 
-/// The UOV target signed for a commitment and refund: a prefix of Keccak-p[800, 12] (the
-/// MiniSHAKE permutation) applied to the encoded commitment and refund.
-pub(crate) fn tag(c: &Commitment, x: Credits) -> uov::Target {
-    keccak800::keccak_p800(tag_state(c, x))[..M].try_into().unwrap()
+/// The UOV target signed for a commitment, issuance flag, credit delta (`t_init` at issuance or
+/// `refund` at spend), and issuance context: a prefix of Keccak-p[800, 12] applied to the encoded
+/// tag state.
+pub(crate) fn tag(c: &Commitment, is_init: bool, x: Credits, ctx_iss: &Context) -> uov::Target {
+    keccak800::keccak_p800(tag_state(c, is_init, x, ctx_iss))[..M].try_into().unwrap()
 }
 
 // Tokens.
 
-/// Expand a seed into (nf, r, rho).
-fn expand_seed(dst: &[u8], seed: &Seed) -> (Nullifier, Opening, ProveSeed) {
+/// Expand an issuance seed into (nf, r).
+fn expand_issue_seed(seed: &Seed) -> (Nullifier, Opening) {
     let mut h = Shake128::new();
-    h.update(dst).update(seed);
+    h.update(&ISSUE_SEED_DST).update(seed);
+    let (mut nf, mut r) = ([0u8; NF_BYTES], [0u8; R_BYTES]);
+    h.squeeze(&mut nf);
+    h.squeeze(&mut r);
+    (nf, r)
+}
+
+/// Expand a spend seed into (nf, r, rho).
+fn expand_spend_seed(seed: &Seed) -> (Nullifier, Opening, ProveSeed) {
+    let mut h = Shake128::new();
+    h.update(&SPEND_SEED_DST).update(seed);
     let (mut nf, mut r, mut rho) = ([0u8; NF_BYTES], [0u8; R_BYTES], [0u8; PROVE_SEED_BYTES]);
     h.squeeze(&mut nf);
     h.squeeze(&mut r);
@@ -206,6 +221,7 @@ pub struct Token {
     t: Credits,
     r: Opening,
     x: Credits,
+    is_init: bool,
     s: Preimage,
 }
 
@@ -222,6 +238,7 @@ impl core::fmt::Debug for Token {
 pub struct PendingToken {
     nf: Nullifier,
     r: Opening,
+    ctx_iss: Context,
     c: Commitment,
 }
 
@@ -239,6 +256,7 @@ pub struct PendingSpend {
     nf: Nullifier,
     t: Credits,
     r: Opening,
+    ctx_iss: Context,
     c: Commitment,
 }
 
@@ -291,6 +309,7 @@ impl Token {
         write_slice(&mut dst, &self.t.to_le_bytes());
         write_slice(&mut dst, &self.r);
         write_slice(&mut dst, &self.x.to_le_bytes());
+        write_slice(&mut dst, &[u8::from(self.is_init)]);
         write_slice(&mut dst, &self.s);
         debug_assert!(dst.is_empty());
         out
@@ -301,7 +320,8 @@ impl Token {
     /// This does not verify the token's UOV signature against an Issuer public key; only
     /// deserialize bytes from trusted, authenticated local storage.
     ///
-    /// Returns [`Error::InvalidEncoding`] if `bytes.len() != TOKEN_BYTES`.
+    /// Returns [`Error::InvalidEncoding`] if `bytes.len() != TOKEN_BYTES`, if the encoded issuance
+    /// flag is not `0` or `1`, or if an initial token encodes a nonzero committed credit.
     pub fn from_bytes(mut bytes: &[u8]) -> Result<Self, Error> {
         if bytes.len() != TOKEN_BYTES {
             return Err(Error::InvalidEncoding);
@@ -310,9 +330,18 @@ impl Token {
         let t = u64::from_le_bytes(read_array(&mut bytes));
         let r = read_array(&mut bytes);
         let x = u64::from_le_bytes(read_array(&mut bytes));
+        let [init_byte] = read_array(&mut bytes);
+        let is_init = match init_byte {
+            0 => false,
+            1 => true,
+            _ => return Err(Error::InvalidEncoding),
+        };
+        if is_init && t != 0 {
+            return Err(Error::InvalidEncoding);
+        }
         let s = read_array(&mut bytes);
         debug_assert!(bytes.is_empty());
-        Ok(Self { nf, t, r, x, s })
+        Ok(Self { nf, t, r, x, is_init, s })
     }
 }
 
@@ -347,7 +376,7 @@ impl PendingToken {
         let r = read_array(&mut bytes);
         debug_assert!(bytes.is_empty());
         let c = commit(&nf, ctx_iss, 0, &r);
-        Ok(Self { nf, r, c })
+        Ok(Self { nf, r, ctx_iss: *ctx_iss, c })
     }
 }
 
@@ -385,7 +414,7 @@ impl PendingSpend {
         let r = read_array(&mut bytes);
         debug_assert!(bytes.is_empty());
         let c = commit(&nf, ctx_iss, t, &r);
-        Ok(Self { nf, t, r, c })
+        Ok(Self { nf, t, r, ctx_iss: *ctx_iss, c })
     }
 }
 

@@ -12,57 +12,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Issuance of tokens with an initial credit assigned by the Issuer.
+//! Proof-free issuance of tokens with an initial credit assigned by the Issuer.
+//!
+//! The Client sends only the 32-byte commitment `c = Com(nf, ctx_iss, 0, r)`. The Issuer signs
+//! `Tag(c, is_init = 1, t_init, ctx_iss)` without requiring a zero-knowledge proof at issuance:
+//! `Tag` binds `ctx_iss` and separates initial tokens from change tokens (`is_init = 0`), and the
+//! spend circuit enforces `is_init * t = 0`, so a malformed commitment with `t != 0` or a different
+//! `ctx_iss` is unspendable. Because `is_init` is a secret witness bit during spending, initial
+//! tokens remain unlinkable from change tokens.
 
 use super::*;
 
-const ISSUE_WIT_OFF_R: usize = 0;
-const ISSUE_WIT_OFF_NF: usize = ISSUE_WIT_OFF_R + R_BYTES;
-const ISSUE_WIT_OFF_STATES: usize = ISSUE_WIT_OFF_NF + NF_BYTES;
-pub(super) const ISSUE_WITNESS_BYTES: usize = ISSUE_WIT_OFF_STATES + COMMITTED_STATES_BYTES;
-const ISSUE_COM_TO_WIT: InputMap =
-    input_map(&[(COM_OFF_R, ISSUE_WIT_OFF_R, R_BYTES), (COM_OFF_NF, ISSUE_WIT_OFF_NF, NF_BYTES)]);
-
-pub(super) struct IssueRelation {
-    c: Commitment,
-    ctx_iss: Context,
-}
-
-impl Relation for IssueRelation {
-    type Params = VoleithParams;
-    const DST: Dst = ISSUE_PROOF_DST;
-    // The witness starts with the 16-byte uniform commitment opening `r` that is never revealed
-    // and is thus safe to reuse for this purpose.
-    const REUSE_CRT_WITNESS: bool = true;
-
-    fn witness_bytes(&self) -> usize {
-        ISSUE_WITNESS_BYTES
-    }
-
-    fn hash_instance(&self, h: &mut Shake128) {
-        h.update(&self.c).update(&self.ctx_iss);
-    }
-
-    fn constraints<Q: Qs>(&self, q: &mut Q, _chal2: &[u8; QS_CHALLENGE_BYTES]) {
-        add_bit_constraints(q, 8 * ISSUE_WITNESS_BYTES);
-        let public = com_state(&[0; NF_BYTES], &self.ctx_iss, 0, &[0; R_BYTES]);
-        let input = qs_input(q, &public, &ISSUE_COM_TO_WIT);
-        let out = qs_keccak(q, &input, ISSUE_WIT_OFF_STATES, 8 * COMMITMENT_BYTES);
-        add_output_constraints(q, &out, &self.c);
-    }
-}
-
-pub(super) fn encode_issue_witness(nf: &Nullifier, ctx_iss: &Context, r: &Opening) -> Vec<u8> {
-    let mut w = vec![0u8; ISSUE_WITNESS_BYTES];
-    w[ISSUE_WIT_OFF_R..][..R_BYTES].copy_from_slice(r);
-    w[ISSUE_WIT_OFF_NF..][..NF_BYTES].copy_from_slice(nf);
-    keccak800::encode_committed_states(&mut w[ISSUE_WIT_OFF_STATES..], com_state(nf, ctx_iss, 0, r));
-    w
-}
-
-pub const ISSUE_PROOF_BYTES: usize = voleith::proof_bytes::<IssueRelation>(ISSUE_WITNESS_BYTES);
-pub const ISSUE_REQUEST_BYTES: usize = COMMITMENT_BYTES + ISSUE_PROOF_BYTES;
-const _: () = assert!(ISSUE_PROOF_BYTES == 7000);
+/// Length of an issue request (the bare 32-byte commitment `c`).
+pub const ISSUE_REQUEST_BYTES: usize = COMMITMENT_BYTES;
 
 /// Generate an issue request for the issuance context. Returns the Client's pending token and the
 /// request to send to the Issuer.
@@ -76,35 +38,26 @@ pub fn issue_request(ctx_iss: &Context, rng: &mut (impl CryptoRng + ?Sized)) -> 
 }
 
 pub(super) fn issue_request_with_seed(ctx_iss: &Context, seed: &Seed) -> (PendingToken, Vec<u8>) {
-    let (nf, r, rho) = expand_seed(&ISSUE_SEED_DST, seed);
+    let (nf, r) = expand_issue_seed(seed);
     let c = commit(&nf, ctx_iss, 0, &r);
-    let w = encode_issue_witness(&nf, ctx_iss, &r);
-    let proof = voleith::prove(&IssueRelation { c, ctx_iss: *ctx_iss }, &w, &rho);
-    let mut req = Vec::with_capacity(ISSUE_REQUEST_BYTES);
-    req.extend_from_slice(&c);
-    req.extend_from_slice(&proof);
-    (PendingToken { nf, r, c }, req)
+    (PendingToken { nf, r, ctx_iss: *ctx_iss, c }, c.to_vec())
 }
 
 /// Respond to an issue request for the issuance context with the Issuer's secret key, assigning
 /// the token an initial credit of `t_init`.
 ///
-/// Returns [`Error::InvalidRequest`] if the request has the wrong length or its proof doesn't
-/// verify for `ctx_iss`, and [`Error::SigningFailed`] if signature derivation fails.
+/// Returns [`Error::InvalidRequest`] if the request has the wrong length, and
+/// [`Error::SigningFailed`] if signature derivation fails.
 pub fn issue_response(
     sk: &SecretKey,
     request: &[u8],
     ctx_iss: &Context,
     t_init: Credits,
 ) -> Result<IssueResponse, Error> {
-    if request.len() != ISSUE_REQUEST_BYTES {
+    let Ok(c): Result<Commitment, _> = request.try_into() else {
         return Err(Error::InvalidRequest);
-    }
-    let c: Commitment = request[..COMMITMENT_BYTES].try_into().unwrap();
-    if !voleith::verify(&IssueRelation { c, ctx_iss: *ctx_iss }, &request[COMMITMENT_BYTES..]) {
-        return Err(Error::InvalidRequest);
-    }
-    let s = sk.derive_preimage(&tag(&c, t_init)).map_err(|_| Error::SigningFailed)?;
+    };
+    let s = sk.derive_preimage(&tag(&c, true, t_init, ctx_iss)).map_err(|_| Error::SigningFailed)?;
     let mut response = [0u8; ISSUE_RESPONSE_BYTES];
     response[..CREDIT_BYTES].copy_from_slice(&t_init.to_le_bytes());
     response[CREDIT_BYTES..].copy_from_slice(&s);
@@ -116,17 +69,17 @@ impl PendingToken {
     /// assigned by the Issuer, held as its [`refund`](Token::refund).
     ///
     /// Returns [`Error::InvalidResponse`] if `response` has the wrong length or isn't a valid
-    /// signature of the Client's commitment and the initial credit under `pk`. The pending token is
-    /// left intact so the caller can retry with a valid response.
+    /// signature of the Client's commitment, issuance context, and initial credit under `pk`. The
+    /// pending token is left intact so the caller can retry with a valid response.
     pub fn finalize_issue(&self, pk: &PublicKey, response: &[u8]) -> Result<Token, Error> {
         if response.len() != ISSUE_RESPONSE_BYTES {
             return Err(Error::InvalidResponse);
         }
         let t_init = u64::from_le_bytes(response[..CREDIT_BYTES].try_into().unwrap());
         let s: Preimage = response[CREDIT_BYTES..].try_into().unwrap();
-        if pk.uov().eval(&s) != tag(&self.c, t_init) {
+        if pk.uov().eval(&s) != tag(&self.c, true, t_init, &self.ctx_iss) {
             return Err(Error::InvalidResponse);
         }
-        Ok(Token { nf: self.nf, t: 0, r: self.r, x: t_init, s })
+        Ok(Token { nf: self.nf, t: 0, r: self.r, x: t_init, is_init: true, s })
     }
 }
