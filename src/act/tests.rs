@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::circuit::keccak800::{NUM_COMMITTED_STATES, SEGMENT_START};
 use crate::kat::*;
+use crate::voleith::gf128::{EMBED_BASIS, Wide, mul};
 
 fn spend_witness(tok: &Token, p: &PendingSpend, d: Credits, ctx_iss: &Context) -> Vec<u8> {
     let st = spend::SpendState {
@@ -554,4 +555,125 @@ fn keypair_generate_debug_eq_and_hash() {
     assert!(set.insert(pk));
     assert!(!set.insert(&pk_reexpanded));
     assert!(set.insert(&bad_pk));
+}
+
+/// Plain GF(2^128) evaluator for `Qs` constraints, used to verify `add_balance_constraints` directly.
+struct EvalQs {
+    bits: Vec<Block>,
+    unsatisfied: usize,
+}
+
+impl EvalQs {
+    const ONE: Block = Block::from_u128_const(1);
+
+    fn from_bytes(witness: &[u8]) -> Self {
+        let bits = (0..8 * witness.len())
+            .map(|i| if (witness[i / 8] >> (i % 8)) & 1 == 1 { Self::ONE } else { Block::ZERO })
+            .collect();
+        EvalQs { bits, unsatisfied: 0 }
+    }
+}
+
+impl Qs for EvalQs {
+    type Bit<const D: usize> = Block;
+    type Val<const D: usize> = Block;
+
+    fn witness_bit(&self, i: usize) -> Block {
+        self.bits[i]
+    }
+    fn bit_const<const D: usize>(&self, b: bool) -> Block {
+        if b { Self::ONE } else { Block::ZERO }
+    }
+    fn bit_add<const D: usize>(&self, a: &Block, b: &Block) -> Block {
+        *a ^ *b
+    }
+    fn bit_add_one<const D: usize>(&self, a: &Block) -> Block {
+        *a ^ Self::ONE
+    }
+    fn bit_lift<const D: usize, const E: usize>(&self, a: &Block) -> Block {
+        *a
+    }
+    fn bit_mul<const A: usize, const B: usize, const C: usize>(&self, a: &Block, b: &Block) -> Block {
+        mul(*a, *b)
+    }
+    fn bit_to_val<const D: usize>(&self, a: &Block) -> Block {
+        *a
+    }
+    fn bit_val_mul<const A: usize, const B: usize, const C: usize>(&self, a: &Block, b: &Block) -> Block {
+        mul(*a, *b)
+    }
+    fn val_const<const D: usize>(&self, c: Block) -> Block {
+        c
+    }
+    fn val_add<const D: usize>(&self, a: &Block, b: &Block) -> Block {
+        *a ^ *b
+    }
+    fn val_lift<const D: usize, const E: usize>(&self, a: &Block) -> Block {
+        *a
+    }
+    fn val_mul<const A: usize, const B: usize, const C: usize>(&self, a: &Block, b: &Block) -> Block {
+        mul(*a, *b)
+    }
+    fn val_scale<const D: usize>(&self, c: Block, a: &Block) -> Block {
+        mul(c, *a)
+    }
+    fn combine8<const D: usize>(&self, bits: &[Block; 8]) -> Block {
+        let mut acc = Wide::from(bits[0]);
+        for j in 1..8 {
+            acc.add_mul(bits[j], EMBED_BASIS[j]);
+        }
+        acc.reduce()
+    }
+    fn add_constraint<const D: usize>(&mut self, x: &Block) {
+        assert!(D <= OUTPUT_DEGREE);
+        if !x.is_zero() {
+            self.unsatisfied += 1;
+        }
+    }
+}
+
+#[test]
+fn sparse_carry_balance_soundness() {
+    let cases: &[(u64, u64, u64, u64)] = &[
+        // Valid across every 16-bit chunk boundary and 65-bit overflow.
+        (0, 0, 0, 0),
+        (0xffff, 1, 0x1_0000, 0),
+        (0xffff_ffff, 1, 0x1_0000_0000, 0),
+        (0xffff_ffff_ffff, 1, 0x1_0000_0000_0000, 0),
+        (u64::MAX, 1, u64::MAX, 1),
+        (u64::MAX, u64::MAX, u64::MAX, u64::MAX),
+        (0x1234_ffff_0000_ffff, 0x0000_0001_ffff_0001, 0x1234_ffff_ffff_fffe, 0x0000_0001_0000_0002),
+        // Invalid: off-by-one at each chunk boundary and 64-bit wraparound.
+        (0xffff, 1, 0, 0),
+        (0xffff_ffff, 1, 0, 0),
+        (0xffff_ffff_ffff, 1, 0, 0),
+        (u64::MAX, 1, 0, 0),
+        (0, 0, u64::MAX, 1),
+        (10, 5, 16, 0),
+        (0x1_0000, 0, 0xffff, 0),
+    ];
+    for &(t, x, t_next, d) in cases {
+        let valid = (t as u128) + (x as u128) == (t_next as u128) + (d as u128);
+        let honest = spend::encode_carries(t, x, t_next, d);
+        let st = spend::SpendState {
+            nf: [0; NF_BYTES],
+            t,
+            r: [0; R_BYTES],
+            x,
+            s: [0; N],
+            nf_next: [0; NF_BYTES],
+            t_next,
+            r_next: [0; R_BYTES],
+        };
+        let base_w = spend::encode_spend_witness(&st, d, &[0; CTX_BYTES]);
+        // Exhaustively check all 256 byte values (6 checkpoint carry bits + 2 zero padding bits).
+        for byte in 0u8..=255 {
+            let mut w = base_w.clone();
+            w[spend::SPEND_WIT_OFF_CARRIES] = byte;
+            let mut q = EvalQs::from_bytes(&w);
+            spend::add_balance_constraints(&mut q, d);
+            let want_ok = valid && byte == honest;
+            assert_eq!(q.unsatisfied == 0, want_ok, "t={t:#x} x={x:#x} t_next={t_next:#x} d={d:#x} byte={byte:#04x}");
+        }
+    }
 }

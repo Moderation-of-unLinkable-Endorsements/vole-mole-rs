@@ -128,7 +128,6 @@ fn generate_kat() -> Value {
                 issuer,
                 num_anchors,
                 rd.show_index,
-                rd.max_shows,
             );
             redemptions.push(json!({
                 "redeem_seed": hex(&rd.seed),
@@ -187,14 +186,19 @@ fn ihat_kat_is_generated() {
 
 #[test]
 fn redeem_proof_bytes_scales_with_num_anchors() {
-    let selector_bytes = |num_anchors| redeem::redeem_witness_bytes(num_anchors) - redeem::redeem_witness_bytes(8);
-    assert_eq!(selector_bytes(1), 0);
-    assert_eq!(selector_bytes(9), 1);
-    assert_eq!(selector_bytes(64), 7);
-    assert_eq!(selector_bytes(65), 8);
+    let sel_bytes = |num_anchors| redeem::redeem_witness_bytes(num_anchors) - redeem::redeem_witness_bytes(1);
+    assert_eq!(sel_bytes(1), 0);
+    assert_eq!(sel_bytes(2), 1);
+    assert_eq!(sel_bytes(64), 1);
+    assert_eq!(sel_bytes(256), 1);
+    assert_eq!(sel_bytes(257), 2);
+    assert_eq!(sel_bytes(1024), 2);
+    assert_eq!(sel_bytes(65536), 2);
+    assert_eq!(sel_bytes(65537), 3);
     const {
-        assert!(redeem::redeem_proof_bytes(1) < redeem::redeem_proof_bytes(64));
-        assert!(redeem::redeem_proof_bytes(64) < redeem::redeem_proof_bytes(256));
+        assert!(redeem::redeem_proof_bytes(1) < redeem::redeem_proof_bytes(2));
+        assert!(redeem::redeem_proof_bytes(2) == redeem::redeem_proof_bytes(256));
+        assert!(redeem::redeem_proof_bytes(256) < redeem::redeem_proof_bytes(257));
     }
 }
 
@@ -255,33 +259,60 @@ fn redeem_rejects_other_anchor_set() {
     }
 }
 
-/// The selector bits beyond the number of Anchors in its last byte are constrained to be zero.
+/// The unused selector bits beyond `ceil(log2(num_anchors))` are constrained to be zero.
 #[test]
 fn redeem_rejects_selector_padding_bits() {
-    const N: usize = 7;
+    const N: usize = 7; // 3 selector bits (0..3); bits 3..8 are padding.
     let (ctx_iss, ctx_red, cd): (Context, Context, ChallengeDigest) = (filled(0x10), filled(0x20), filled(0x70));
     let sks = anchor_sks(N);
     let anchors = anchor_set(&sks);
     let cfg = RedeemConfig::new(&anchors, ctx_iss, ctx_red, 1).unwrap();
     let token = issue_token(&sks[N - 1]);
     let nf = derive(&token.nf_key, &ctx_red, 0);
-    let prove = |pad: bool| {
-        let mut w =
-            redeem::encode_redeem_witness(&token.nf_key, &ctx_iss, &ctx_red, &token.r, &token.s, N - 1, N, 0, 1);
-        if pad {
-            // The selector's last byte immediately precedes the show index range equality byte.
-            w[redeem::redeem_wit_off_eq(N) - 1] |= 1 << N;
+    let prove = |pad_bit: Option<usize>| {
+        let mut w = redeem::encode_redeem_witness(&token.nf_key, &ctx_iss, &ctx_red, &token.r, &token.s, N - 1, N, 0);
+        if let Some(bit) = pad_bit {
+            w[redeem::REDEEM_WIT_OFF_B] |= 1 << bit;
         }
         let inst = RedeemInstance { anchors: &anchors.keys, nf, ctx_iss, ctx_red, challenge_digest: cd, max_shows: 1 };
         let proof = voleith::prove(&redeem::RedeemRelation(inst), &w, &[0x42; PROVE_SEED_BYTES]);
         [&nf[..], &proof].concat()
     };
-    assert_eq!(finalize_redeem(&cfg, &prove(false), &cd), Ok(nf));
-    // With debug assertions, the prover panics on the unsatisfied constraint.
-    #[cfg(debug_assertions)]
-    assert!(std::panic::catch_unwind(|| prove(true)).is_err());
-    #[cfg(not(debug_assertions))]
-    assert_eq!(finalize_redeem(&cfg, &prove(true), &cd), Err(Error::InvalidRequest));
+    assert_eq!(finalize_redeem(&cfg, &prove(None), &cd), Ok(nf));
+    for bit in [3, 7] {
+        // With debug assertions, the prover panics on the unsatisfied constraint.
+        #[cfg(debug_assertions)]
+        assert!(std::panic::catch_unwind(|| prove(Some(bit))).is_err(), "pad bit {bit}");
+        #[cfg(not(debug_assertions))]
+        assert_eq!(finalize_redeem(&cfg, &prove(Some(bit)), &cd), Err(Error::InvalidRequest), "pad bit {bit}");
+    }
+}
+
+#[test]
+fn binary_selector_soundness() {
+    // Verify both the idx < n range constraint (even when the target value is 0) and exact mux
+    // selection for every possible selector byte value across power-of-two and non-power-of-two n.
+    for n in [1usize, 2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17, 63, 64, 65, 255, 256, 257] {
+        let k = selector_bits(n);
+        let nbytes = selector_bytes(n);
+        let vals: Vec<Block> = (0..n).map(|u| Block::from_u64(0x1000 + u as u64, u as u64)).collect();
+        let max_idx = 1usize << k;
+        let sample: Vec<usize> =
+            if max_idx <= 32 { (0..max_idx).collect() } else { vec![0, 1, n - 1, n.min(max_idx - 1), max_idx - 1] };
+        for idx in sample {
+            let mut w = vec![0u8; nbytes];
+            encode_selector(&mut w, n, idx);
+            let mut q = EvalQs::from_bytes(&w);
+            let bits = add_selector_constraints(&mut q, n, 0);
+            let got = mux_select(&q, vals.clone(), &bits);
+            if idx < n {
+                assert_eq!(q.unsatisfied, 0, "n={n}, idx={idx} should be valid");
+                assert_eq!(got, vals[idx], "n={n}, idx={idx} selected wrong element");
+            } else {
+                assert!(q.unsatisfied > 0, "n={n}, idx={idx} out of range must be rejected");
+            }
+        }
+    }
 }
 
 #[test]
@@ -615,30 +646,20 @@ fn range_constraint_soundness() {
         indices.dedup();
 
         for show_index in indices {
-            let honest_eq = u8::from((show_index >> 8) == (max_shows >> 8));
-            for eq_byte in 0u8..=255 {
-                let mut w = [0u8; 3];
-                w[..2].copy_from_slice(&show_index.to_le_bytes());
-                w[2] = eq_byte;
-                let mut q = EvalQs::from_bytes(&w);
-                add_bit_constraints(&mut q, 16);
-                redeem::add_range_constraints(&mut q, 0, 2, max_shows);
-                let expected_ok = show_index < max_shows && eq_byte == honest_eq;
-                assert_eq!(
-                    q.unsatisfied == 0,
-                    expected_ok,
-                    "show_index={show_index}, max_shows={max_shows}, eq_byte={eq_byte:#04x}"
-                );
-            }
+            let w = show_index.to_le_bytes();
+            let mut q = EvalQs::from_bytes(&w);
+            add_bit_constraints(&mut q, 16);
+            redeem::add_range_constraints(&mut q, 0, max_shows);
+            assert_eq!(q.unsatisfied == 0, show_index < max_shows, "show_index={show_index}, max_shows={max_shows}");
         }
     }
 
-    // Non-binary field elements in show_index, eq, or padding witness bits are rejected by constraints.
-    for bad_bit in [0, 16, 17] {
-        let mut q = EvalQs::from_bytes(&[0, 0, 1]);
+    // Non-binary field elements in show_index witness bits are rejected by constraints.
+    for bad_bit in [0, 7, 8, 15] {
+        let mut q = EvalQs::from_bytes(&[0, 0]);
         q.bits[bad_bit] = Block::from_u128_const(2);
         add_bit_constraints(&mut q, 16);
-        redeem::add_range_constraints(&mut q, 0, 2, 1);
+        redeem::add_range_constraints(&mut q, 0, 1);
         assert!(q.unsatisfied > 0, "bad_bit={bad_bit}");
     }
 }
@@ -652,7 +673,7 @@ fn redeem_relation_forged_show_index_unsatisfied() {
     // Honest witness satisfies all constraints of RedeemRelation.
     let honest_nf = derive(&token.nf_key, &ctx_red, 2);
     let honest_w =
-        redeem::encode_redeem_witness(&token.nf_key, &ctx_iss, &ctx_red, &token.r, &token.s, 1, anchors.len(), 2, 3);
+        redeem::encode_redeem_witness(&token.nf_key, &ctx_iss, &ctx_red, &token.r, &token.s, 1, anchors.len(), 2);
     let honest_rel = redeem::RedeemRelation(RedeemInstance {
         anchors: &anchors.keys,
         nf: honest_nf,
@@ -666,10 +687,10 @@ fn redeem_relation_forged_show_index_unsatisfied() {
     assert_eq!(q.unsatisfied, 0);
 
     // Forged witnesses with show_index >= max_shows (including max_shows = 0 and u16::MAX wraparound)
-    // fail RedeemRelation::constraints for every possible eq_byte value.
+    // fail RedeemRelation::constraints.
     for (show_index, max_shows) in [(0, 0), (1, 1), (3, 3), (4, 3), (ShowCount::MAX, ShowCount::MAX)] {
         let forged_nf = derive(&token.nf_key, &ctx_red, show_index);
-        let mut forged_w = redeem::encode_redeem_witness(
+        let forged_w = redeem::encode_redeem_witness(
             &token.nf_key,
             &ctx_iss,
             &ctx_red,
@@ -678,7 +699,6 @@ fn redeem_relation_forged_show_index_unsatisfied() {
             1,
             anchors.len(),
             show_index,
-            max_shows,
         );
         let rel = redeem::RedeemRelation(RedeemInstance {
             anchors: &anchors.keys,
@@ -688,15 +708,12 @@ fn redeem_relation_forged_show_index_unsatisfied() {
             challenge_digest: cd,
             max_shows,
         });
-        for eq_byte in [0u8, 1u8] {
-            forged_w[redeem::redeem_wit_off_eq(anchors.len())] = eq_byte;
-            let mut q = EvalQs::from_bytes(&forged_w);
-            rel.constraints(&mut q, &chal2);
-            assert!(
-                q.unsatisfied > 0,
-                "forged witness with show_index={show_index}, max_shows={max_shows}, eq={eq_byte} must fail constraints"
-            );
-        }
+        let mut q = EvalQs::from_bytes(&forged_w);
+        rel.constraints(&mut q, &chal2);
+        assert!(
+            q.unsatisfied > 0,
+            "forged witness with show_index={show_index}, max_shows={max_shows} must fail constraints"
+        );
     }
 }
 

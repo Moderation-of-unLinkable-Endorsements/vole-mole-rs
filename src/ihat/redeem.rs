@@ -22,15 +22,10 @@ pub(super) const REDEEM_WIT_OFF_SHOW_INDEX: usize = REDEEM_WIT_OFF_NF_KEY + NF_K
 const REDEEM_WIT_OFF_S: usize = REDEEM_WIT_OFF_SHOW_INDEX + SHOW_INDEX_BYTES;
 const REDEEM_WIT_OFF_COM_STATES: usize = REDEEM_WIT_OFF_S + N;
 const REDEEM_WIT_OFF_DERIVE_STATES: usize = REDEEM_WIT_OFF_COM_STATES + COMMITTED_STATES_BYTES;
-const REDEEM_WIT_OFF_B: usize = REDEEM_WIT_OFF_DERIVE_STATES + COMMITTED_STATES_BYTES;
-/// Offset of the show index range equality byte in the redemption witness for an Anchor Set of
-/// `num_anchors` Anchors.
-pub(super) const fn redeem_wit_off_eq(num_anchors: usize) -> usize {
-    REDEEM_WIT_OFF_B + selector_bytes(num_anchors)
-}
+pub(super) const REDEEM_WIT_OFF_B: usize = REDEEM_WIT_OFF_DERIVE_STATES + COMMITTED_STATES_BYTES;
 /// Length of the redemption witness for an Anchor Set of `num_anchors` Anchors.
 pub(super) const fn redeem_witness_bytes(num_anchors: usize) -> usize {
-    redeem_wit_off_eq(num_anchors) + 1
+    REDEEM_WIT_OFF_B + selector_bytes(num_anchors)
 }
 const REDEEM_COM_TO_WIT: InputMap =
     input_map(&[(COM_OFF_R, REDEEM_WIT_OFF_R, R_BYTES), (COM_OFF_NF_KEY, REDEEM_WIT_OFF_NF_KEY, NF_KEY_BYTES)]);
@@ -55,16 +50,9 @@ fn cmp_pair<Q: Qs, const D: usize, const E: usize>(
 }
 
 /// Constrain the 16-bit witness show index at `wit_off_show_index` to satisfy
-/// `show_index < max_shows`, using the 1-bit high-byte equality witness
-/// `e = (show_index >> 8 == max_shows >> 8)` at bit 0 of `wit_off_eq` (with the remaining 7 bits
-/// of that byte constrained to 0). Assumes the caller has already bit-constrained the 16 show
-/// index bits at `wit_off_show_index`.
-pub(super) fn add_range_constraints<Q: Qs>(
-    q: &mut Q,
-    wit_off_show_index: usize,
-    wit_off_eq: usize,
-    max_shows: ShowCount,
-) {
+/// `show_index < max_shows` directly at degree 16 (no helper witness byte needed). Assumes the
+/// caller has already bit-constrained the 16 show index bits at `wit_off_show_index`.
+pub(super) fn add_range_constraints<Q: Qs>(q: &mut Q, wit_off_show_index: usize, max_shows: ShowCount) {
     let lvl1: [(Q::Bit<1>, Q::Bit<1>); SHOW_INDEX_BITS] = core::array::from_fn(|i| {
         let c = q.witness_bit(8 * wit_off_show_index + i);
         if (max_shows >> i) & 1 == 1 { (q.bit_add_one(&c), c) } else { (q.bit_const::<1>(false), q.bit_add_one(&c)) }
@@ -74,24 +62,10 @@ pub(super) fn add_range_constraints<Q: Qs>(
     let (lt_hi, eq_hi) = cmp_pair::<Q, 4, 8>(q, lvl4[3], lvl4[2]);
     let lt_lo = q.bit_add(&q.bit_lift::<4, 8>(&lvl4[1].0), &q.bit_mul::<4, 4, 8>(&lvl4[1].1, &lvl4[0].0));
 
-    let e = q.witness_bit(8 * wit_off_eq);
-    q.add_bit_constraint(&e);
-    for bit in 1..8 {
-        let z = q.witness_bit(8 * wit_off_eq + bit);
-        let v = q.bit_to_val(&z);
-        q.add_constraint::<1>(&v);
-    }
-
-    // Enforce e == eq_hi (degree 8).
-    let eq_err = q.bit_add(&eq_hi, &q.bit_lift::<1, 8>(&e));
-    let v = q.bit_to_val(&eq_err);
-    q.add_constraint::<8>(&v);
-
-    // Enforce lt_hi ^ (e & lt_lo) == 1 (degree 9).
-    let lt = q.bit_add(&q.bit_lift::<8, 9>(&lt_hi), &q.bit_mul::<1, 8, 9>(&e, &lt_lo));
+    // Enforce lt_hi ^ (eq_hi & lt_lo) == 1 (degree 16).
+    let lt = q.bit_add(&q.bit_lift::<8, 16>(&lt_hi), &q.bit_mul::<8, 8, 16>(&eq_hi, &lt_lo));
     let lt_err = q.bit_add_one(&lt);
-    let v = q.bit_to_val(&lt_err);
-    q.add_constraint::<9>(&v);
+    q.add_constraint::<16>(&q.bit_to_val(&lt_err));
 }
 
 pub(super) struct RedeemRelation<'a>(pub(super) RedeemInstance<'a>);
@@ -116,7 +90,7 @@ impl Relation for RedeemRelation<'_> {
         let x = &self.0;
         add_bit_constraints(q, 8 * REDEEM_WIT_OFF_B);
         let b = add_selector_constraints(q, x.anchors.len(), REDEEM_WIT_OFF_B);
-        add_range_constraints(q, REDEEM_WIT_OFF_SHOW_INDEX, redeem_wit_off_eq(x.anchors.len()), x.max_shows);
+        add_range_constraints(q, REDEEM_WIT_OFF_SHOW_INDEX, x.max_shows);
         let com_public = com_state(&[0; NF_KEY_BYTES], &x.ctx_iss, &[0; R_BYTES]);
         let com_in = qs_input(q, &com_public, &REDEEM_COM_TO_WIT);
         let com_out = qs_keccak(q, &com_in, REDEEM_WIT_OFF_COM_STATES, 8 * M);
@@ -140,7 +114,6 @@ pub(super) fn encode_redeem_witness(
     i: usize,
     num_anchors: usize,
     show_index: ShowIndex,
-    max_shows: ShowCount,
 ) -> Vec<u8> {
     let mut w = vec![0u8; redeem_witness_bytes(num_anchors)];
     w[REDEEM_WIT_OFF_R..][..R_BYTES].copy_from_slice(r);
@@ -153,7 +126,6 @@ pub(super) fn encode_redeem_witness(
         derive_state(nf_key, ctx_red, show_index),
     );
     encode_selector(&mut w[REDEEM_WIT_OFF_B..], num_anchors, i);
-    w[redeem_wit_off_eq(num_anchors)] = ((show_index >> 8) as u8).ct_eq(&((max_shows >> 8) as u8)).unwrap_u8();
     w
 }
 
@@ -167,7 +139,7 @@ pub const fn redeem_request_bytes(num_anchors: usize) -> usize {
     NF_BYTES + redeem_proof_bytes(num_anchors)
 }
 
-const _: () = assert!(redeem_proof_bytes(64) == 10339);
+const _: () = assert!(redeem_proof_bytes(64) == 10203);
 
 impl Token {
     /// Generate a redemption request for `config` and `show_index`. `challenge_digest` binds the
@@ -215,7 +187,6 @@ impl Token {
             i,
             config.anchors.len(),
             show_index,
-            config.max_shows,
         );
         let rel = RedeemRelation(RedeemInstance {
             anchors: &config.anchors.keys,

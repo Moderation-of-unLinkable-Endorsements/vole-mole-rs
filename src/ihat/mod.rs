@@ -227,44 +227,134 @@ fn derive(nf_key: &NfKey, ctx_red: &Context, show_index: ShowIndex) -> Nullifier
 
 // Shared constraints.
 
-/// Length of the one-hot selector of the issuing Anchor among `num_anchors`. The bits at and beyond
-/// `num_anchors` in the last byte are constrained to be zero.
+/// Maximum binary-selector width so the muxed degree-2 UOV evaluation fits in `OUTPUT_DEGREE`.
+const MAX_SELECTOR_BITS: usize = OUTPUT_DEGREE - 2;
+/// Maximum number of Anchors in an [`AnchorSet`] (`2^30`).
+const MAX_ANCHORS: usize = 1 << MAX_SELECTOR_BITS;
+
+/// Number of bits in the binary index of the issuing Anchor among `num_anchors > 0`.
+const fn selector_bits(num_anchors: usize) -> usize {
+    if num_anchors <= 1 { 0 } else { (num_anchors - 1).ilog2() as usize + 1 }
+}
+
+/// Length in bytes of the binary-index selector for `num_anchors` Anchors. Unused high bits in the
+/// last byte are constrained to be zero.
 const fn selector_bytes(num_anchors: usize) -> usize {
-    num_anchors.div_ceil(8)
+    selector_bits(num_anchors).div_ceil(8)
 }
 
 fn encode_selector(b: &mut [u8], num_anchors: usize, i: usize) {
-    for u in 0..num_anchors {
-        let eq = (u as u64).ct_eq(&(i as u64));
-        b[u / 8] |= u8::conditional_select(&0, &(1 << (u % 8)), eq);
+    let n = selector_bytes(num_anchors);
+    let le = (i as u32).to_le_bytes();
+    b[..n].copy_from_slice(&le[..n]);
+}
+
+/// One LSB-to-MSB step of strict less-than `idx < bound` (degree `E = D + 1`).
+fn lt_step<Q: Qs, const D: usize, const E: usize>(
+    q: &Q,
+    lt: &Q::Bit<D>,
+    idx_bit: &Q::Bit<1>,
+    bound_bit: bool,
+) -> Q::Bit<E> {
+    let not_idx = q.bit_add_one(idx_bit);
+    if bound_bit {
+        q.bit_add(&q.bit_lift::<1, E>(&not_idx), &q.bit_mul::<1, D, E>(idx_bit, lt))
+    } else {
+        q.bit_mul::<1, D, E>(&not_idx, lt)
     }
 }
 
-/// Constrain the selector of the issuing Anchor among `num_anchors > 0` to be one-hot. Returns the
-/// first `num_anchors` selector bits.
+/// Constrain the `k`-bit binary index `bits` (`2 <= k <= 30`) to satisfy `idx < num_anchors`.
+fn constrain_index_lt<Q: Qs>(q: &mut Q, bits: &[Q::Bit<1>], num_anchors: usize) {
+    if num_anchors.is_power_of_two() {
+        return;
+    }
+    let lt = if num_anchors & 1 == 1 { q.bit_add_one(&bits[0]) } else { q.bit_const::<1>(false) };
+    macro_rules! steps {
+        ($lt:ident; $(($j:expr, $d:expr, $e:expr)),* $(,)?) => {
+            $(
+                let $lt = lt_step::<Q, $d, $e>(q, &$lt, &bits[$j], (num_anchors >> $j) & 1 == 1);
+                if bits.len() == $e {
+                    q.add_constraint::<$e>(&q.bit_to_val(&q.bit_add_one(&$lt)));
+                    return;
+                }
+            )*
+            unreachable!("selector exceeds MAX_SELECTOR_BITS");
+        };
+    }
+    steps!(
+        lt;
+        (1, 1, 2), (2, 2, 3), (3, 3, 4), (4, 4, 5), (5, 5, 6), (6, 6, 7), (7, 7, 8), (8, 8, 9),
+        (9, 9, 10), (10, 10, 11), (11, 11, 12), (12, 12, 13), (13, 13, 14), (14, 14, 15), (15, 15, 16),
+        (16, 16, 17), (17, 17, 18), (18, 18, 19), (19, 19, 20), (20, 20, 21), (21, 21, 22), (22, 22, 23),
+        (23, 23, 24), (24, 24, 25), (25, 25, 26), (26, 26, 27), (27, 27, 28), (28, 28, 29), (29, 29, 30),
+    );
+}
+
+/// Constrain the binary-index selector of the issuing Anchor among `num_anchors > 0` to be a valid
+/// bit-string in `0..num_anchors` with zero padding bits. Returns the `ceil(log2(num_anchors))`
+/// index bits (LSB first).
 fn add_selector_constraints<Q: Qs>(q: &mut Q, num_anchors: usize, wit_off_b: usize) -> Vec<Q::Bit<1>> {
-    let mut b: Vec<Q::Bit<1>> =
-        (0..8 * selector_bytes(num_anchors)).map(|u| q.witness_bit(8 * wit_off_b + u)).collect();
-    for (u, bu) in b.iter().enumerate() {
-        if u < num_anchors {
-            q.add_bit_constraint(bu);
+    let k = selector_bits(num_anchors);
+    assert!(k <= MAX_SELECTOR_BITS);
+    let total = 8 * selector_bytes(num_anchors);
+    let mut bits = Vec::with_capacity(k);
+    for j in 0..k {
+        let bj = q.witness_bit(8 * wit_off_b + j);
+        q.add_bit_constraint(&bj);
+        bits.push(bj);
+    }
+    for j in k..total {
+        let z = q.witness_bit(8 * wit_off_b + j);
+        q.add_constraint::<1>(&q.bit_to_val(&z));
+    }
+    constrain_index_lt(q, &bits, num_anchors);
+    bits
+}
+
+/// One level of a binary multiplexer selecting even (`b = 0`) or odd (`b = 1`) entries.
+fn mux_level<Q: Qs, const D: usize, const E: usize>(q: &Q, vals: &[Q::Val<D>], b: &Q::Bit<1>) -> Vec<Q::Val<E>> {
+    let mut out = Vec::with_capacity(vals.len().div_ceil(2));
+    let mut i = 0;
+    while i < vals.len() {
+        let lo = &vals[i];
+        let v = if i + 1 < vals.len() {
+            let diff = q.val_add(lo, &vals[i + 1]);
+            q.val_add(&q.val_lift::<D, E>(lo), &q.bit_val_mul::<1, D, E>(b, &diff))
         } else {
-            let v = q.bit_to_val(bu);
-            q.add_constraint::<1>(&v);
-        }
+            q.bit_val_mul::<1, D, E>(&q.bit_add_one(b), lo)
+        };
+        out.push(v);
+        i += 2;
     }
-    b.truncate(num_anchors);
-    let mut pre = b[0];
-    for u in 0..num_anchors - 1 {
-        let p = q.bit_mul::<1, 1, 2>(&pre, &b[u + 1]);
-        let v = q.bit_to_val(&p);
-        q.add_constraint::<2>(&v);
-        pre = q.bit_add(&pre, &b[u + 1]);
+    out
+}
+
+/// Select `vals[idx]` via a binary mux tree over the LSB-first index bits `bits`, lifted to
+/// `OUTPUT_DEGREE`.
+fn mux_select<Q: Qs>(q: &Q, vals: Vec<Q::Val<2>>, bits: &[Q::Bit<1>]) -> Q::Val<OUTPUT_DEGREE> {
+    if bits.is_empty() {
+        return q.val_lift::<2, OUTPUT_DEGREE>(&vals[0]);
     }
-    let w = q.bit_add_one(&pre);
-    let v = q.bit_to_val(&w);
-    q.add_constraint::<1>(&v);
-    b
+    macro_rules! levels {
+        ($vals:ident; $(($j:expr, $d:expr, $e:expr)),* $(,)?) => {
+            $(
+                let $vals = mux_level::<Q, $d, $e>(q, &$vals, &bits[$j]);
+                if bits.len() == $j + 1 {
+                    return q.val_lift::<$e, OUTPUT_DEGREE>(&$vals[0]);
+                }
+            )*
+            unreachable!("selector exceeds MAX_SELECTOR_BITS");
+        };
+    }
+    levels!(
+        vals;
+        (0, 2, 3), (1, 3, 4), (2, 4, 5), (3, 5, 6), (4, 6, 7), (5, 7, 8), (6, 8, 9), (7, 9, 10),
+        (8, 10, 11), (9, 11, 12), (10, 12, 13), (11, 13, 14), (12, 14, 15), (13, 15, 16), (14, 16, 17),
+        (15, 17, 18), (16, 18, 19), (17, 19, 20), (18, 20, 21), (19, 21, 22), (20, 22, 23), (21, 23, 24),
+        (22, 24, 25), (23, 25, 26), (24, 26, 27), (25, 27, 28), (26, 28, 29), (27, 29, 30), (28, 30, 31),
+        (29, 31, 32),
+    );
 }
 
 /// l(Q(s)) = l(out[0..M]) for the selected Anchor's public map Q, with l derived from chal2.
@@ -272,7 +362,7 @@ fn add_selector_constraints<Q: Qs>(q: &mut Q, num_anchors: usize, wit_off_b: usi
 fn add_signature_constraint<Q: Qs>(
     q: &mut Q,
     anchors: &[&uov::PublicKey],
-    b: &[Q::Bit<1>],
+    idx_bits: &[Q::Bit<1>],
     wit_off_s: usize,
     out: &[Q::Bit<OUTPUT_DEGREE>],
     chal2: &[u8],
@@ -280,17 +370,14 @@ fn add_signature_constraint<Q: Qs>(
 ) {
     let l = Combination::new(chal2, dst);
     let s: [Q::Val<1>; N] = core::array::from_fn(|i| q.witness_byte(wit_off_s + i));
-    let mut lq = q.val_const::<3>(Block::ZERO);
-    for (u, pk) in anchors.iter().enumerate() {
-        let lp = qs_eval_combined_public_map(q, pk, &s, &l);
-        lq = q.val_add(&lq, &q.bit_val_mul::<1, 2, 3>(&b[u], &lp));
-    }
+    let lps: Vec<Q::Val<2>> = anchors.iter().map(|pk| qs_eval_combined_public_map(q, pk, &s, &l)).collect();
+    let lq = mux_select(q, lps, idx_bits);
     let mut lout = q.val_const::<OUTPUT_DEGREE>(Block::ZERO);
     for k in 0..M {
         let byte = qs_byte::<Q, OUTPUT_DEGREE>(q, out, k);
         lout = q.val_add(&lout, &q.val_scale(l.coeff(k), &byte));
     }
-    let x = q.val_add(&lout, &q.val_lift::<3, OUTPUT_DEGREE>(&lq));
+    let x = q.val_add(&lout, &lq);
     q.add_constraint::<OUTPUT_DEGREE>(&x);
 }
 
@@ -349,11 +436,11 @@ impl<'a> AnchorSet<'a> {
     /// Order is preserved and bound into redemption proofs; the Client and Moderator must pass the
     /// keys in the exact same order.
     ///
-    /// Returns [`Error::InvalidAnchorSet`] if `keys` is empty, has more than `u32::MAX` keys, or
-    /// has a repeated key.
+    /// Returns [`Error::InvalidAnchorSet`] if `keys` is empty, has more than `2^30` keys, or has a
+    /// repeated key.
     pub fn new(keys: impl IntoIterator<Item = &'a PublicKey>) -> Result<Self, Error> {
         let keys: Vec<_> = keys.into_iter().map(PublicKey::uov).collect();
-        if keys.is_empty() || u32::try_from(keys.len()).is_err() {
+        if keys.is_empty() || keys.len() > MAX_ANCHORS {
             return Err(Error::InvalidAnchorSet);
         }
         let mut digests: Vec<_> = keys.iter().map(|pk| pk.digest()).collect();
