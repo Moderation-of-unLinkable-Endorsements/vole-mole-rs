@@ -211,6 +211,7 @@ fn grinding_ok<P: ParamSet>(delta: &[u8; 16]) -> bool {
 
 /// Whether the low `bits` (in `0..=32`) of the extra `H3` output bytes are zero.
 fn extra_grinding_ok(extra: &[u8; 4], bits: usize) -> bool {
+    assert!(bits <= 32);
     if bits == 0 {
         return true;
     }
@@ -429,6 +430,10 @@ pub fn verify_commit<R: Relation>(inst: &R, pending: PendingVerification<'_, R>,
         *q ^= vv.delta & Block::mask(((corr[i / 8] >> (i % 8)) & 1) as u64);
     }
 
+    const {
+        assert!(R::QS_DEGREE >= 2 && R::QS_DEGREE <= MAX_QS_DEGREE);
+        assert!(R::EXTRA_GRIND_BITS <= 32);
+    }
     let qs_proof = &proof[p.off_qs_proof..p.off_qs_proof + p.qs_proof_bytes];
     let mut qs = qs::Verifier::new(&vv.q[..p.witness_rows], vv.delta, p.qs_degree, &chal2);
     inst.constraints(&mut qs, &chal2);
