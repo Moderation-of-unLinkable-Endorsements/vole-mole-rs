@@ -22,14 +22,11 @@ pub fn verify(vk: &VerifyKey, msg: &[u8], sig: &[u8]) -> Result<(), Error> {
         return Err(Error::InvalidSignature);
     }
     let vk = vk.uov();
-    let proof = &sig[SIG_OFF_PROOF..SIG_OFF_REFRESHER_COM];
-    let refresher_com = &sig[SIG_OFF_REFRESHER_COM..SIG_OFF_REFRESHER];
+    let proof = &sig[SIG_OFF_PROOF..SIG_OFF_REFRESHER];
     let refresher: &Refresher = sig[SIG_OFF_REFRESHER..].try_into().unwrap();
 
-    if commit_to_refresher(refresher) != refresher_com {
-        return Err(Error::InvalidSignature);
-    }
-    let pending = voleith::vole_reconstruct(proof, DELAYED, refresher_com).ok_or(Error::InvalidSignature)?;
+    let refresher_com = commit_to_refresher(refresher);
+    let pending = voleith::vole_reconstruct(proof, DELAYED, &refresher_com).ok_or(Error::InvalidSignature)?;
     let h = hash_to_target(vk, pending.chal1(), proof, msg);
     if !voleith::verify_commit(&SigRelation { vk, h }, pending, refresher) {
         return Err(Error::InvalidSignature);

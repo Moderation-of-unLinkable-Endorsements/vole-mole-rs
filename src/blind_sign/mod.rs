@@ -177,13 +177,12 @@ const PROOF_LAYOUT: Layout = voleith::layout::<SigRelation>(WITNESS_BYTES);
 const PROOF_BYTES: usize = PROOF_LAYOUT.proof_bytes;
 const DELAYED: Binding<'static, SigRelation<'static>> = Binding::Delayed { witness_bytes: WITNESS_BYTES };
 
-// The PoMFRIT signature consists of the VOLEitH proof, the commitment to the refresher (denoted
-// rand_com in the paper), and the refresher (rand).
+// The PoMFRIT signature consists of the VOLEitH proof and the refresher (rand). The verifier
+// recomputes the refresher commitment (rand_com) from rand.
 const SIG_OFF_PROOF: usize = 0;
-const SIG_OFF_REFRESHER_COM: usize = SIG_OFF_PROOF + PROOF_BYTES;
-const SIG_OFF_REFRESHER: usize = SIG_OFF_REFRESHER_COM + REFRESHER_BYTES;
+const SIG_OFF_REFRESHER: usize = SIG_OFF_PROOF + PROOF_BYTES;
 pub const SIGNATURE_BYTES: usize = SIG_OFF_REFRESHER + REFRESHER_BYTES;
-const _: () = assert!(SIGNATURE_BYTES == 5643);
+const _: () = assert!(SIGNATURE_BYTES == 5611);
 
 /// Appendix D.3: rand_com = H(rand)
 fn commit_to_refresher(refresher: &Refresher) -> Refresher {
@@ -218,7 +217,6 @@ struct SigState {
     r: Target,
     h: Target,
     refresher: Refresher,
-    refresher_com: Refresher,
     pending: PendingProof<SigRelation<'static>>,
 }
 
@@ -243,7 +241,7 @@ fn sign_start(vk: &uov::PublicKey, msg: &[u8], seed: &Seed) -> SigState {
 
     // Line 5: Compute the target, binding it to pi1.
     let h = hash_to_target(vk, pending.chal1(), pending.partial_proof(), msg);
-    SigState { r, h, refresher, refresher_com, pending }
+    SigState { r, h, refresher, pending }
 }
 
 /// Client state while awaiting the Issuer's issue response.
