@@ -73,10 +73,7 @@
 //! let challenge_digest = [1; ihat::CHALLENGE_DIGEST_BYTES];
 //! // Client: Request first redemption (show_index = 0) of up to max_shows = 2.
 //! let request0 = token.redeem_request(&config, &challenge_digest, 0, &mut rng).unwrap();
-//! // Moderator: Check the unverified nullifier before verifying the proof, then accept a valid
-//! // token and record its nullifier.
-//! let nf0 = ihat::parse_unverified_redeem_request(&config, &request0).expect("valid request length");
-//! assert!(!redeemed.contains(&nf0));
+//! // Moderator: Accept a valid token and record its nullifier.
 //! let nf0 = ihat::finalize_redeem(&config, &request0, &challenge_digest).expect("valid request");
 //! assert!(redeemed.insert(nf0));
 //!
@@ -85,16 +82,16 @@
 //! let nf1 = ihat::finalize_redeem(&config, &request1, &challenge_digest).expect("valid request");
 //! assert!(redeemed.insert(nf1));
 //!
-//! // A replayed request has the same nullifier, so the Moderator rejects it before verifying.
-//! let nf = ihat::parse_unverified_redeem_request(&config, &request0).unwrap();
-//! assert!(redeemed.contains(&nf));
+//! // A replayed request has the same nullifier, so the Moderator rejects it.
+//! let nf = ihat::finalize_redeem(&config, &request0, &challenge_digest).expect("valid request");
+//! assert!(!redeemed.insert(nf));
 //! ```
 
 mod issue;
 mod redeem;
 
 pub use issue::{ISSUE_REQUEST_BYTES, issue_request, issue_response};
-pub use redeem::{finalize_redeem, parse_unverified_redeem_request, redeem_request_bytes};
+pub use redeem::{finalize_redeem, redeem_request_bytes};
 
 use crate::circuit::keccak800::{
     self, COMMITTED_STATES_BYTES, InputMap, OUTPUT_DEGREE, State, input_map, qs_byte, qs_input, qs_keccak,
