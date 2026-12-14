@@ -48,13 +48,13 @@
 //! let ctx_red: ihat::Context = *b"moderator a.test";
 //! let max_shows: ihat::ShowCount = 2;
 //!
-//! // Setup: Each Anchor generates a key pair and publishes its public key.
-//! let anchor_sks: Vec<ihat::SecretKey> = (0..3).map(|_| ihat::SecretKey::generate(&mut rng)).collect();
-//! // Clients and Moderators expand the published public keys. Moderators accept tokens from an
+//! // Setup: Each Anchor generates a key pair and publishes its verification key.
+//! let anchor_sks: Vec<ihat::IssueKey> = (0..3).map(|_| ihat::IssueKey::generate(&mut rng)).collect();
+//! // Clients and Moderators expand the published verification keys. Moderators accept tokens from an
 //! // Anchor Set, and remember the nullifier of every token they accept.
-//! let anchor_pks: Vec<ihat::PublicKey> =
-//!     anchor_sks.iter().map(|sk| ihat::PublicKey::new(sk.public_key().as_bytes())).collect();
-//! let anchors = ihat::AnchorSet::new(&anchor_pks).unwrap();
+//! let anchor_vks: Vec<ihat::VerifyKey> =
+//!     anchor_sks.iter().map(|sk| ihat::VerifyKey::new(sk.verify_key().as_bytes())).collect();
+//! let anchors = ihat::AnchorSet::new(&anchor_vks).unwrap();
 //! let config = ihat::RedeemConfig::new(&anchors, ctx_iss, ctx_red, max_shows).unwrap();
 //! let mut redeemed = HashSet::new();
 //!
@@ -65,7 +65,7 @@
 //! // Anchor: Respond to a valid request.
 //! let response = ihat::issue_response(&anchor_sks[1], &request, &ctx_iss).expect("valid request");
 //! // Client: Finalize the token.
-//! let token = pending.finalize_issue(&anchor_pks[1], &response).unwrap();
+//! let token = pending.finalize_issue(&anchor_vks[1], &response).unwrap();
 //!
 //! // Redeem.
 //! //
@@ -278,8 +278,8 @@ fn add_signature_constraint<Q: Qs>(
     let l = Combination::new(chal2, dst);
     let s: [Q::Val<1>; N] = core::array::from_fn(|i| q.witness_byte(wit_off_s + i));
     let mut lq = q.val_const::<3>(Block::ZERO);
-    for (u, pk) in anchors.iter().enumerate() {
-        let lp = qs_eval_combined_public_map(q, pk, &s, &l);
+    for (u, vk) in anchors.iter().enumerate() {
+        let lp = qs_eval_combined_public_map(q, vk, &s, &l);
         lq = q.val_add(&lq, &q.bit_val_mul::<1, 2, 3>(&b[u], &lp));
     }
     let mut lout = q.val_const::<OUTPUT_DEGREE>(Block::ZERO);
@@ -303,8 +303,8 @@ struct RedeemInstance<'a> {
 impl RedeemInstance<'_> {
     fn hash(&self, h: &mut Shake128) {
         h.update(&(self.anchors.len() as u32).to_le_bytes());
-        for pk in self.anchors {
-            h.update(pk.digest());
+        for vk in self.anchors {
+            h.update(vk.digest());
         }
         h.update(&self.nf)
             .update(&self.ctx_iss)
@@ -328,7 +328,7 @@ fn expand_redeem_seed(dst: &[u8], seed: &Seed) -> ProveSeed {
     rho
 }
 
-/// A non-empty, ordered set of distinct Anchor (issuer) public keys.
+/// A non-empty, ordered set of distinct Anchor (issuer) verification keys.
 ///
 /// Order is significant: the keys are hashed in order into the redemption proof transcript, so the
 /// Client and Moderator must construct their [`AnchorSet`] with keys in the exact same order.
@@ -341,19 +341,19 @@ pub struct AnchorSet<'a> {
 }
 
 impl<'a> AnchorSet<'a> {
-    /// Construct an Anchor Set from an ordered sequence of distinct public keys.
+    /// Construct an Anchor Set from an ordered sequence of distinct verification keys.
     ///
     /// Order is preserved and bound into redemption proofs; the Client and Moderator must pass the
     /// keys in the exact same order.
     ///
     /// Returns [`Error::InvalidAnchorSet`] if `keys` is empty, has more than `u32::MAX` keys, or
     /// has a repeated key.
-    pub fn new(keys: impl IntoIterator<Item = &'a PublicKey>) -> Result<Self, Error> {
-        let keys: Vec<_> = keys.into_iter().map(PublicKey::uov).collect();
+    pub fn new(keys: impl IntoIterator<Item = &'a VerifyKey>) -> Result<Self, Error> {
+        let keys: Vec<_> = keys.into_iter().map(VerifyKey::uov).collect();
         if keys.is_empty() || u32::try_from(keys.len()).is_err() {
             return Err(Error::InvalidAnchorSet);
         }
-        let mut digests: Vec<_> = keys.iter().map(|pk| pk.digest()).collect();
+        let mut digests: Vec<_> = keys.iter().map(|vk| vk.digest()).collect();
         digests.sort_unstable();
         if digests.windows(2).any(|d| d[0] == d[1]) {
             return Err(Error::InvalidAnchorSet);
@@ -373,8 +373,8 @@ impl<'a> AnchorSet<'a> {
     fn find_issuer(&self, t: &Commitment, s: &Preimage) -> Result<usize, Error> {
         let mut i = 0u64;
         let mut found = Choice::from(0);
-        for (u, pk) in self.keys.iter().enumerate() {
-            let eq = t.ct_eq(&pk.eval(s));
+        for (u, vk) in self.keys.iter().enumerate() {
+            let eq = t.ct_eq(&vk.eval(s));
             i.conditional_assign(&(u as u64), eq);
             found |= eq;
         }
@@ -513,7 +513,7 @@ impl Token {
 
     /// Deserialize a token previously produced by [`Token::to_bytes`].
     ///
-    /// This does not verify the token's UOV signature against an Anchor public key; only
+    /// This does not verify the token's UOV signature against an Anchor verification key; only
     /// deserialize bytes from trusted, authenticated local storage.
     ///
     /// Returns [`Error::InvalidEncoding`] if `bytes.len() != TOKEN_BYTES`.

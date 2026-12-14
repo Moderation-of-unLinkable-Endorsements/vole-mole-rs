@@ -98,13 +98,13 @@ pub(super) fn issue_request_with_seed(
 }
 
 /// Respond to an issue request for `t_init` credits and the issuance context with the Issuer's
-/// secret key.
+/// issuance key.
 ///
 /// Returns [`Error::ZeroInitialCredit`] if `t_init` is 0, [`Error::InvalidRequest`] if the request
 /// has the wrong length or its proof doesn't verify for `t_init` and `ctx_iss`, and
 /// [`Error::SigningFailed`] if signature derivation fails.
 pub fn issue_response(
-    sk: &SecretKey,
+    sk: &IssueKey,
     request: &[u8],
     t_init: Credits,
     ctx_iss: &Context,
@@ -123,16 +123,16 @@ pub fn issue_response(
 }
 
 impl PendingToken {
-    /// Finalize issuance with the Issuer's public key.
+    /// Finalize issuance with the Issuer's verification key.
     ///
     /// Returns [`Error::InvalidResponse`] if `response` has the wrong length or isn't a valid
-    /// signature of the Client's commitment under `pk`. The pending token is left intact so the
+    /// signature of the Client's commitment under `vk`. The pending token is left intact so the
     /// caller can retry with a valid response.
-    pub fn finalize_issue(&self, pk: &PublicKey, response: &[u8]) -> Result<Token, Error> {
+    pub fn finalize_issue(&self, vk: &VerifyKey, response: &[u8]) -> Result<Token, Error> {
         let Ok(s): Result<Preimage, _> = response.try_into() else {
             return Err(Error::InvalidResponse);
         };
-        if pk.uov().eval(&s) != tag(&self.c, 0) {
+        if vk.uov().eval(&s) != tag(&self.c, 0) {
             return Err(Error::InvalidResponse);
         }
         Ok(Token { nf: self.nf, t: self.t_init, r: self.r, x: 0, s })

@@ -82,7 +82,7 @@ fn add_credits<Q: Qs>(
 }
 
 pub(super) struct SpendRelation<'a> {
-    pk: &'a uov::PublicKey,
+    vk: &'a uov::PublicKey,
     nf: Nullifier,
     d: Credits,
     c_next: Commitment,
@@ -102,7 +102,7 @@ impl Relation for SpendRelation<'_> {
     }
 
     fn hash_instance(&self, h: &mut Shake128) {
-        h.update(self.pk.digest())
+        h.update(self.vk.digest())
             .update(&self.nf)
             .update(&self.d.to_le_bytes())
             .update(&self.c_next)
@@ -143,7 +143,7 @@ impl Relation for SpendRelation<'_> {
 
         let l = Combination::new(chal2, &SPEND_COMBINE_DST);
         let s: [Q::Val<1>; N] = core::array::from_fn(|i| q.witness_byte(SPEND_WIT_OFF_S + i));
-        let lp = qs_eval_combined_public_map(q, self.pk, &s, &l);
+        let lp = qs_eval_combined_public_map(q, self.vk, &s, &l);
         let mut ly = q.val_const::<OUTPUT_DEGREE>(Block::ZERO);
         for k in 0..M {
             let byte = qs_byte::<Q, OUTPUT_DEGREE>(q, &tag_out, k);
@@ -206,7 +206,7 @@ const REQ_OFF_PROOF: usize = REQ_OFF_C_NEXT + COMMITMENT_BYTES;
 
 impl Token {
     /// Generate a request to spend `d` of the token's credits, where the token was issued by the
-    /// Issuer with public key `pk` for the issuance context. `challenge_digest` binds the
+    /// Issuer with verification key `vk` for the issuance context. `challenge_digest` binds the
     /// challenge that triggered the spend to the proof; [`spend_response`] must be called with
     /// the same digest. Returns the pending spend and the request to send to the Issuer.
     ///
@@ -220,12 +220,12 @@ impl Token {
     /// allow zero-credit spends must reject `d == 0`.
     ///
     /// Returns:
-    /// - [`Error::WrongIssuer`] if the token wasn't issued by `pk` for `ctx_iss`,
+    /// - [`Error::WrongIssuer`] if the token wasn't issued by `vk` for `ctx_iss`,
     /// - [`Error::InsufficientBalance`] if `d` exceeds `credit() + refund()`,
     /// - [`Error::ChangeOverflow`] if `credit() + refund() - d` exceeds [`Credits::MAX`].
     pub fn spend_request(
         &self,
-        pk: &PublicKey,
+        vk: &VerifyKey,
         d: Credits,
         ctx_iss: &Context,
         challenge_digest: &ChallengeDigest,
@@ -233,18 +233,18 @@ impl Token {
     ) -> Result<(PendingSpend, Vec<u8>), Error> {
         let mut seed = [0u8; SEED_BYTES];
         rng.fill_bytes(&mut seed);
-        self.spend_request_with_seed(pk, d, ctx_iss, challenge_digest, &seed)
+        self.spend_request_with_seed(vk, d, ctx_iss, challenge_digest, &seed)
     }
 
     pub(super) fn spend_request_with_seed(
         &self,
-        pk: &PublicKey,
+        vk: &VerifyKey,
         d: Credits,
         ctx_iss: &Context,
         challenge_digest: &ChallengeDigest,
         seed: &Seed,
     ) -> Result<(PendingSpend, Vec<u8>), Error> {
-        if !bool::from(pk.uov().eval(&self.s).ct_eq(&tag(&commit(&self.nf, ctx_iss, self.t, &self.r), self.x))) {
+        if !bool::from(vk.uov().eval(&self.s).ct_eq(&tag(&commit(&self.nf, ctx_iss, self.t, &self.r), self.x))) {
             return Err(Error::WrongIssuer);
         }
         let (lo, carry) = self.t.overflowing_add(self.x);
@@ -260,7 +260,7 @@ impl Token {
         let st = SpendState { nf: self.nf, t: self.t, r: self.r, x: self.x, s: self.s, nf_next, t_next, r_next };
         let w = encode_spend_witness(&st, d, ctx_iss);
         let rel = SpendRelation {
-            pk: pk.uov(),
+            vk: vk.uov(),
             nf: self.nf,
             d,
             c_next,
@@ -278,8 +278,8 @@ impl Token {
     }
 }
 
-/// Verify a spend request with the Issuer's secret key: check the spend proof for the
-/// corresponding public key, issuance context, and challenge digest. On success, returns the
+/// Verify a spend request with the Issuer's verification key: check the spend proof for the
+/// given key, issuance context, and challenge digest. On success, returns the
 /// [`PendingRefund`] holding the nullifier of the spent token, the number of credits spent, and
 /// the state needed to respond with [`PendingRefund::issue_refund`].
 ///
@@ -295,7 +295,7 @@ impl Token {
 /// for this key and issuance context are accepted. The nullifier may be recorded once this
 /// function succeeds, before calling [`PendingRefund::issue_refund`].
 pub fn verify_spend(
-    sk: &SecretKey,
+    vk: &VerifyKey,
     request: &[u8],
     ctx_iss: &Context,
     challenge_digest: &ChallengeDigest,
@@ -306,33 +306,26 @@ pub fn verify_spend(
     let nf: Nullifier = request[..NF_BYTES].try_into().unwrap();
     let d = u64::from_le_bytes(request[REQ_OFF_D..REQ_OFF_C_NEXT].try_into().unwrap());
     let c_next: Commitment = request[REQ_OFF_C_NEXT..REQ_OFF_PROOF].try_into().unwrap();
-    let rel = SpendRelation {
-        pk: sk.public_key().uov(),
-        nf,
-        d,
-        c_next,
-        ctx_iss: *ctx_iss,
-        challenge_digest: *challenge_digest,
-    };
+    let rel = SpendRelation { vk: vk.uov(), nf, d, c_next, ctx_iss: *ctx_iss, challenge_digest: *challenge_digest };
     if !voleith::verify(&rel, &request[REQ_OFF_PROOF..]) {
         return Err(Error::InvalidRequest);
     }
-    let pk_digest = *sk.public_key().uov().digest();
-    Ok(PendingRefund { nf, d, c_next, pk_digest })
+    let vk_digest = *vk.uov().digest();
+    Ok(PendingRefund { nf, d, c_next, vk_digest })
 }
 
 impl PendingRefund {
-    /// Respond to the verified spend request with the Issuer's secret key: sign the updated state
+    /// Respond to the verified spend request with the Issuer's issuance key: sign the updated state
     /// with the given refund. Returns the response to send to the Client.
     ///
     /// Issue at most one refund per spend: once a response has been sent, don't call this method
     /// again, as the Client could then choose between responses with different refunds.
     ///
-    /// Returns [`Error::WrongIssuer`] if `sk` isn't the key that [`verify_spend`] verified the spend
-    /// with (for example after a key rotation), and [`Error::SigningFailed`] if signature derivation
-    /// fails.
-    pub fn issue_refund(&self, sk: &SecretKey, refund: Credits) -> Result<SpendResponse, Error> {
-        if *sk.public_key().uov().digest() != self.pk_digest {
+    /// Returns [`Error::WrongIssuer`] if `sk` doesn't correspond to the verification key used by
+    /// [`verify_spend`] (for example after a key rotation), and [`Error::SigningFailed`] if signature
+    /// derivation fails.
+    pub fn issue_refund(&self, sk: &IssueKey, refund: Credits) -> Result<SpendResponse, Error> {
+        if *sk.verify_key().uov().digest() != self.vk_digest {
             return Err(Error::WrongIssuer);
         }
         let s = sk.derive_preimage(&tag(&self.c_next, refund)).map_err(|_| Error::SigningFailed)?;
@@ -344,18 +337,18 @@ impl PendingRefund {
 }
 
 impl PendingSpend {
-    /// Finalize the spend with the Issuer's public key.
+    /// Finalize the spend with the Issuer's verification key.
     ///
     /// Returns [`Error::InvalidResponse`] if `response` has the wrong length or isn't a valid
-    /// signature of the updated state and the refund under `pk`. The pending spend is left intact
+    /// signature of the updated state and the refund under `vk`. The pending spend is left intact
     /// so the caller can retry with a valid response.
-    pub fn finalize_spend(&self, pk: &PublicKey, response: &[u8]) -> Result<Token, Error> {
+    pub fn finalize_spend(&self, vk: &VerifyKey, response: &[u8]) -> Result<Token, Error> {
         if response.len() != SPEND_RESPONSE_BYTES {
             return Err(Error::InvalidResponse);
         }
         let x = u64::from_le_bytes(response[..CREDIT_BYTES].try_into().unwrap());
         let s: Preimage = response[CREDIT_BYTES..].try_into().unwrap();
-        if pk.uov().eval(&s) != tag(&self.c, x) {
+        if vk.uov().eval(&s) != tag(&self.c, x) {
             return Err(Error::InvalidResponse);
         }
         Ok(Token { nf: self.nf, t: self.t, r: self.r, x, s })

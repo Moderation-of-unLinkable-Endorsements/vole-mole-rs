@@ -35,12 +35,12 @@
 //!
 //! let ctx_iss: act::Context = *b"epoch 2026-10-06";
 //!
-//! // Setup: The Issuer generates a key pair and publishes its public key. It remembers the
+//! // Setup: The Issuer generates a key pair and publishes its verification key. It remembers the
 //! // nullifier of every token that's spent, for as long as it accepts tokens for this key and
 //! // issuance context.
-//! let sk = act::SecretKey::generate(&mut rng);
-//! // Clients expand the published public key.
-//! let pk = &act::PublicKey::new(sk.public_key().as_bytes());
+//! let sk = act::IssueKey::generate(&mut rng);
+//! // Clients expand the published verification key.
+//! let vk = &act::VerifyKey::new(sk.verify_key().as_bytes());
 //! let mut spent = HashSet::new();
 //!
 //! // Issue.
@@ -50,26 +50,26 @@
 //! // Issuer: Check the initial balance and respond to a valid request.
 //! let response = act::issue_response(&sk, &request, 100, &ctx_iss).expect("valid request");
 //! // Client: Finalize the token.
-//! let token = pending.finalize_issue(pk, &response).unwrap();
+//! let token = pending.finalize_issue(vk, &response).unwrap();
 //!
 //! // Spend.
 //! //
 //! // Client and Issuer agree on the digest of the challenge that triggered the spend.
 //! let challenge_digest = [1; act::CHALLENGE_DIGEST_BYTES];
 //! // Client: Request to spend 30 credits.
-//! let (pending, request) = token.spend_request(pk, 30, &ctx_iss, &challenge_digest, &mut rng).unwrap();
+//! let (pending, request) = token.spend_request(vk, 30, &ctx_iss, &challenge_digest, &mut rng).unwrap();
 //! // Issuer: Accept a valid spend of the expected price, record the nullifier, and refund 5
 //! // credits.
-//! let pending_refund = act::verify_spend(&sk, &request, &ctx_iss, &challenge_digest).expect("valid request");
+//! let pending_refund = act::verify_spend(vk, &request, &ctx_iss, &challenge_digest).expect("valid request");
 //! assert_eq!(pending_refund.spent(), 30);
 //! assert!(spent.insert(*pending_refund.nf()));
 //! let response = pending_refund.issue_refund(&sk, 5).unwrap();
 //! // Client: Finalize the spend and keep the change token.
-//! let token = pending.finalize_spend(pk, &response).unwrap();
+//! let token = pending.finalize_spend(vk, &response).unwrap();
 //! assert_eq!(token.balance(), Some(75));
 //!
 //! // A replayed request has the same nullifier, so the Issuer rejects it.
-//! let pending_refund = act::verify_spend(&sk, &request, &ctx_iss, &challenge_digest).unwrap();
+//! let pending_refund = act::verify_spend(vk, &request, &ctx_iss, &challenge_digest).unwrap();
 //! assert!(spent.contains(pending_refund.nf()));
 //! ```
 
@@ -281,7 +281,7 @@ pub struct PendingRefund {
     nf: Nullifier,
     d: Credits,
     c_next: Commitment,
-    pk_digest: [u8; uov::PUBLIC_KEY_DIGEST_BYTES],
+    vk_digest: [u8; uov::PUBLIC_KEY_DIGEST_BYTES],
 }
 
 impl PendingRefund {
@@ -335,7 +335,7 @@ impl Token {
 
     /// Deserialize a token previously produced by [`Token::to_bytes`].
     ///
-    /// This does not verify the token's UOV signature against an Issuer public key; only
+    /// This does not verify the token's UOV signature against an Issuer verification key; only
     /// deserialize bytes from trusted, authenticated local storage.
     ///
     /// Returns [`Error::InvalidEncoding`] if `bytes.len() != TOKEN_BYTES`.
