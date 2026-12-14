@@ -232,25 +232,6 @@ impl Token {
     }
 }
 
-/// Parse the unverified nullifier from a redemption request without running proof verification.
-///
-/// This lets a Moderator do a read-only lookup in its spent-nullifier store and reject replayed
-/// requests before paying for VOLEitH verification in [`finalize_redeem`].
-///
-/// **Warning:** This function does not verify the redemption proof. Reading the spent-nullifier
-/// store before verification is OK, but wait to write/record the nullifier until
-/// [`finalize_redeem`] succeeds. Writing before verification lets unauthenticated requests DoS the
-/// double-spend store or poison valid nullifiers.
-///
-/// Returns [`Error::InvalidRequest`] if
-/// `request.len() != redeem_request_bytes(config.anchors().len())`.
-pub fn parse_unverified_redeem_request(config: &RedeemConfig, request: &[u8]) -> Result<Nullifier, Error> {
-    if request.len() != redeem_request_bytes(config.anchors.len()) {
-        return Err(Error::InvalidRequest);
-    }
-    Ok(request[..NF_BYTES].try_into().unwrap())
-}
-
 /// Verify a redemption request for `config` and the digest of the challenge that triggered
 /// redemption. Returns the nullifier of the redeemed token.
 ///
@@ -260,9 +241,6 @@ pub fn parse_unverified_redeem_request(config: &RedeemConfig, request: &[u8]) ->
 /// Returns [`Error::InvalidRequest`] if the request has the wrong length or its proof doesn't
 /// verify (including if `config` doesn't match, e.g., anchors in a different order, or
 /// `challenge_digest` doesn't match).
-///
-/// Call [`parse_unverified_redeem_request`] beforehand to reject already-redeemed nullifiers
-/// before verifying the proof.
 ///
 /// It's the caller's responsibility to record the nullifier of every token it accepts for
 /// `config.ctx_iss()` and `config.ctx_red()`, and to reject a request whose nullifier it has
@@ -275,7 +253,10 @@ pub fn finalize_redeem(
     request: &[u8],
     challenge_digest: &ChallengeDigest,
 ) -> Result<Nullifier, Error> {
-    let nf = parse_unverified_redeem_request(config, request)?;
+    if request.len() != redeem_request_bytes(config.anchors.len()) {
+        return Err(Error::InvalidRequest);
+    }
+    let nf: Nullifier = request[..NF_BYTES].try_into().unwrap();
     let rel = RedeemRelation(RedeemInstance {
         anchors: &config.anchors.keys,
         nf,

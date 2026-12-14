@@ -117,7 +117,6 @@ fn generate_kat() -> Value {
             let config = RedeemConfig::new(&anchors, ctx_iss, rd.ctx_red, rd.max_shows).unwrap();
             let redeem_request =
                 token.redeem_request_with_seed(&config, &rd.challenge_digest, rd.show_index, &rd.seed).unwrap();
-            assert_eq!(parse_unverified_redeem_request(&config, &redeem_request).unwrap(), nf);
             let redeemed_nf = finalize_redeem(&config, &redeem_request, &rd.challenge_digest);
             assert_eq!(redeemed_nf, Ok(nf), "redemption {j} of case {i} verifies");
             let redeem_witness = redeem::encode_redeem_witness(
@@ -400,9 +399,6 @@ fn redeem_negative_cases() {
     let rreq = token.redeem_request_with_seed(&cfg, &cd, 0, &[25u8; SEED_BYTES]).unwrap();
     assert_eq!(rreq.len(), request_bytes);
     let expected_nf = derive(&token.nf_key, &ctx_red, 0);
-    assert_eq!(parse_unverified_redeem_request(&cfg, &rreq), Ok(expected_nf));
-    assert_eq!(parse_unverified_redeem_request(&cfg, &rreq[..request_bytes - 1]), Err(Error::InvalidRequest));
-    assert_eq!(parse_unverified_redeem_request(&cfg, &vec![0u8; request_bytes + 1]), Err(Error::InvalidRequest));
     assert_eq!(finalize_redeem(&cfg, &rreq, &cd), Ok(expected_nf));
 
     // Malformed redeem request lengths.
@@ -423,9 +419,6 @@ fn redeem_negative_cases() {
     for pos in [0, NF_BYTES - 1, NF_BYTES, NF_BYTES + (request_bytes - NF_BYTES) / 2, request_bytes - 1] {
         let mut tampered = rreq.clone();
         tampered[pos] ^= 1;
-        if pos >= NF_BYTES {
-            assert_eq!(parse_unverified_redeem_request(&cfg, &tampered), Ok(expected_nf));
-        }
         assert_eq!(finalize_redeem(&cfg, &tampered, &cd), Err(Error::InvalidRequest), "tampered redeem byte {pos}");
     }
 }
