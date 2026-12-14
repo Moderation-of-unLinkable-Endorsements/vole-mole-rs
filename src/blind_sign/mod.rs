@@ -115,8 +115,7 @@ impl std::error::Error for Error {}
 
 // The PoMFRIT relation (Algorithm 2):
 //
-//   Instance: h (UOV target), P (UOV public key), challenge digest (bound to the proof, but not
-//             used in the constraint)
+//   Instance: h (UOV target), P (UOV public key)
 //   Witness:  r (target mask), s (UOV preimage)
 //   Constraint: P(s) = h + r
 //
