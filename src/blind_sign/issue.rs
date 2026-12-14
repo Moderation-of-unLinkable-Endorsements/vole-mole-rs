@@ -73,7 +73,6 @@ impl PendingBlindSignature {
         let proof = voleith::prove_commit(&SigRelation { vk, h: st.h }, &s, st.pending, &st.refresher);
         let mut sig = Vec::with_capacity(SIGNATURE_BYTES);
         sig.extend_from_slice(&proof);
-        sig.extend_from_slice(&st.refresher_com);
         sig.extend_from_slice(&st.refresher);
         Ok(sig)
     }

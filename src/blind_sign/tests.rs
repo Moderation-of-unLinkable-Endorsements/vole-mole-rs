@@ -136,7 +136,6 @@ fn rejects_tampered_signature() {
         ("delta", p.off_delta),
         ("iv_pre", p.off_iv_pre),
         ("grinding_ctr", p.off_ctr),
-        ("refresher_com", SIG_OFF_REFRESHER_COM),
         ("refresher", SIG_OFF_REFRESHER),
     ];
     for (name, off) in fields {
@@ -219,10 +218,12 @@ fn first_part_depends_on_seed() {
         (p.off_iv_pre, 16),
         // The correction of r, which is part of pi1 because it's hashed into h.
         (p.off_correction, M),
-        (SIG_OFF_REFRESHER_COM, REFRESHER_BYTES),
     ] {
         assert_ne!(sig1[start..start + len], sig2[start..start + len]);
     }
+    let refresher1 = sig1[SIG_OFF_REFRESHER..].try_into().unwrap();
+    let refresher2 = sig2[SIG_OFF_REFRESHER..].try_into().unwrap();
+    assert_ne!(commit_to_refresher(refresher1), commit_to_refresher(refresher2));
 }
 
 #[test]
