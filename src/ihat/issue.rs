@@ -90,11 +90,11 @@ pub(super) fn issue_request_with_seed(ctx_iss: &Context, seed: &Seed) -> (Pendin
     (PendingToken { nf_key, r, t }, req)
 }
 
-/// Respond to an issue request for the issuance context with the Anchor's secret key.
+/// Respond to an issue request for the issuance context with the Anchor's issuance key.
 ///
 /// Returns [`Error::InvalidRequest`] if the request has the wrong length or its proof doesn't
 /// verify for `ctx_iss`, and [`Error::SigningFailed`] if signature derivation fails.
-pub fn issue_response(sk: &SecretKey, request: &[u8], ctx_iss: &Context) -> Result<IssueResponse, Error> {
+pub fn issue_response(sk: &IssueKey, request: &[u8], ctx_iss: &Context) -> Result<IssueResponse, Error> {
     if request.len() != ISSUE_REQUEST_BYTES {
         return Err(Error::InvalidRequest);
     }
@@ -106,16 +106,16 @@ pub fn issue_response(sk: &SecretKey, request: &[u8], ctx_iss: &Context) -> Resu
 }
 
 impl PendingToken {
-    /// Finalize issuance with the issuing Anchor's public key.
+    /// Finalize issuance with the issuing Anchor's verification key.
     ///
     /// Returns [`Error::InvalidResponse`] if `response` has the wrong length or isn't a valid
-    /// signature of the Client's commitment under `pk`. The pending token is left intact so the
+    /// signature of the Client's commitment under `vk`. The pending token is left intact so the
     /// caller can retry with a valid response.
-    pub fn finalize_issue(&self, pk: &PublicKey, response: &[u8]) -> Result<Token, Error> {
+    pub fn finalize_issue(&self, vk: &VerifyKey, response: &[u8]) -> Result<Token, Error> {
         let Ok(s): Result<Preimage, _> = response.try_into() else {
             return Err(Error::InvalidResponse);
         };
-        if pk.uov().eval(&s) != self.t {
+        if vk.uov().eval(&s) != self.t {
             return Err(Error::InvalidResponse);
         }
         Ok(Token { nf_key: self.nf_key, r: self.r, s })
