@@ -19,13 +19,13 @@
 //! learns how many credits were spent, but not the balance, and can't link spends to each other or
 //! to issuance. The Issuer can also refund credits into the change token.
 //!
-//! Tokens are bound to an issuance context `ctx_iss`, for example to limit the epoch in which they
+//! Tokens are bound to a credential context `ctx_cred`, for example to limit the epoch in which they
 //! were issued. Contexts are application-defined 16-byte values that the parties agree on out of
 //! band. Each spend is also bound to a 32-byte `challenge_digest` (e.g., the hash of a request or
 //! spend challenge) so a spend proof cannot be substituted against a different challenge.
 //!
 //! To prevent double spends, the Issuer must record the nullifier of each accepted spend and
-//! reject repeats for as long as it accepts tokens under that key and issuance context. In a
+//! reject repeats for as long as it accepts tokens under that key and credential context. In a
 //! concurrent Issuer, checking and recording a verified nullifier must be atomic.
 //!
 //! # Example
@@ -37,11 +37,11 @@
 //!
 //! let mut rng = UnwrapErr(SysRng);
 //!
-//! let ctx_iss: act::Context = *b"epoch 2026-10-06";
+//! let ctx_cred: act::Context = *b"epoch 2026-10-06";
 //!
 //! // Setup: The Issuer generates a key pair and publishes its verification key. It remembers the
 //! // nullifier of every token that's spent, for as long as it accepts tokens for this key and
-//! // issuance context.
+//! // credential context.
 //! let sk = act::IssueKey::generate(&mut rng);
 //! // Clients expand the published verification key.
 //! let vk = &act::VerifyKey::new(sk.verify_key().as_bytes());
@@ -50,9 +50,9 @@
 //! // Issue.
 //! //
 //! // Client: Request a token.
-//! let (pending, request) = act::issue_request(&ctx_iss, &mut rng);
+//! let (pending, request) = act::issue_request(&ctx_cred, &mut rng);
 //! // Issuer: Respond to a valid request, assigning 100 credits.
-//! let response = act::issue_response(&sk, &request, &ctx_iss, 100).expect("valid request");
+//! let response = act::issue_response(&sk, &request, &ctx_cred, 100).expect("valid request");
 //! // Client: Finalize the token.
 //! let token = pending.finalize_issue(vk, &response).unwrap();
 //! assert_eq!(token.balance(), Some(100));
@@ -62,10 +62,10 @@
 //! // Client and Issuer agree on the digest of the challenge that triggered the spend.
 //! let challenge_digest = [1; act::CHALLENGE_DIGEST_BYTES];
 //! // Client: Request to spend 30 credits.
-//! let (pending, request) = token.spend_request(vk, 30, &ctx_iss, &challenge_digest, &mut rng).unwrap();
+//! let (pending, request) = token.spend_request(vk, 30, &ctx_cred, &challenge_digest, &mut rng).unwrap();
 //! // Issuer: Accept a valid spend of the expected price, record the nullifier, and refund 5
 //! // credits.
-//! let pending_refund = act::verify_spend(vk, &request, &ctx_iss, &challenge_digest).expect("valid request");
+//! let pending_refund = act::verify_spend(vk, &request, &ctx_cred, &challenge_digest).expect("valid request");
 //! assert_eq!(pending_refund.spent(), 30);
 //! assert!(spent.insert(*pending_refund.nf()));
 //! let response = pending_refund.issue_refund(&sk, 5).unwrap();
@@ -74,7 +74,7 @@
 //! assert_eq!(token.balance(), Some(75));
 //!
 //! // A replayed request has the same nullifier, so the Issuer rejects it.
-//! let pending_refund = act::verify_spend(vk, &request, &ctx_iss, &challenge_digest).unwrap();
+//! let pending_refund = act::verify_spend(vk, &request, &ctx_cred, &challenge_digest).unwrap();
 //! assert!(spent.contains(pending_refund.nf()));
 //! ```
 
@@ -155,7 +155,7 @@ pub enum Error {
 impl core::fmt::Display for Error {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(match self {
-            Error::WrongIssuer => "VOLE-ACT: token wasn't issued by this Issuer for this issuance context",
+            Error::WrongIssuer => "VOLE-ACT: token wasn't issued by this Issuer for this credential context",
             Error::InsufficientBalance => "VOLE-ACT: insufficient balance",
             Error::ChangeOverflow => "VOLE-ACT: change exceeds the largest credit value",
             Error::InvalidRequest => "VOLE-ACT: invalid request",
@@ -177,11 +177,11 @@ const COM_OFF_NF: usize = COM_OFF_T + CREDIT_BYTES;
 const TAG_OFF_C: usize = 7 + 25;
 const TAG_OFF_X: usize = TAG_OFF_C + COMMITMENT_BYTES;
 
-fn com_state(nf: &Nullifier, ctx_iss: &Context, t: Credits, r: &Opening) -> State {
+fn com_state(nf: &Nullifier, ctx_cred: &Context, t: Credits, r: &Opening) -> State {
     let mut s = [0u8; 100];
     s[..7].copy_from_slice(&COM_DST);
     s[COM_OFF_R..][..R_BYTES].copy_from_slice(r);
-    s[COM_OFF_CTX..][..CTX_BYTES].copy_from_slice(ctx_iss);
+    s[COM_OFF_CTX..][..CTX_BYTES].copy_from_slice(ctx_cred);
     s[COM_OFF_T..][..CREDIT_BYTES].copy_from_slice(&t.to_le_bytes());
     s[COM_OFF_NF..][..NF_BYTES].copy_from_slice(nf);
     s
@@ -197,8 +197,8 @@ fn tag_state(c: &Commitment, x: Credits) -> State {
 
 /// The commitment to a token's state: a prefix of Keccak-p[800, 12], the permutation of
 /// [MiniSHAKE](https://eprint.iacr.org/2026/2363), applied to the encoded state.
-fn commit(nf: &Nullifier, ctx_iss: &Context, t: Credits, r: &Opening) -> Commitment {
-    keccak800::keccak_p800(com_state(nf, ctx_iss, t, r))[..COMMITMENT_BYTES].try_into().unwrap()
+fn commit(nf: &Nullifier, ctx_cred: &Context, t: Credits, r: &Opening) -> Commitment {
+    keccak800::keccak_p800(com_state(nf, ctx_cred, t, r))[..COMMITMENT_BYTES].try_into().unwrap()
 }
 
 /// The UOV target signed for a commitment and refund: a prefix of Keccak-p[800, 12] (the
@@ -346,7 +346,7 @@ impl Token {
 impl PendingToken {
     /// Serialize the pending token into a fixed-size byte array for persistent client storage.
     ///
-    /// The issuance context is not included in the serialized bytes and must be supplied by the
+    /// The credential context is not included in the serialized bytes and must be supplied by the
     /// application to [`PendingToken::from_bytes`].
     ///
     /// The output contains secret token material and must be stored securely. Do not deserialize
@@ -362,18 +362,18 @@ impl PendingToken {
     }
 
     /// Deserialize a pending token previously produced by [`PendingToken::to_bytes`] for the
-    /// application-supplied issuance context `ctx_iss`, recomputing the commitment from the
+    /// application-supplied credential context `ctx_cred`, recomputing the commitment from the
     /// opening so inconsistent state is unrepresentable.
     ///
     /// Returns [`Error::InvalidEncoding`] if `bytes.len() != PENDING_TOKEN_BYTES`.
-    pub fn from_bytes(mut bytes: &[u8], ctx_iss: &Context) -> Result<Self, Error> {
+    pub fn from_bytes(mut bytes: &[u8], ctx_cred: &Context) -> Result<Self, Error> {
         if bytes.len() != PENDING_TOKEN_BYTES {
             return Err(Error::InvalidEncoding);
         }
         let nf = read_array(&mut bytes);
         let r = read_array(&mut bytes);
         debug_assert!(bytes.is_empty());
-        let c = commit(&nf, ctx_iss, 0, &r);
+        let c = commit(&nf, ctx_cred, 0, &r);
         Ok(Self { nf, r, c })
     }
 }
@@ -382,7 +382,7 @@ impl PendingSpend {
     /// Serialize the pending spend into a fixed-size byte array for persistent client storage (for
     /// example, crash recovery while awaiting a spend response).
     ///
-    /// The issuance context is not included in the serialized bytes and must be supplied by the
+    /// The credential context is not included in the serialized bytes and must be supplied by the
     /// application to [`PendingSpend::from_bytes`].
     ///
     /// The output contains secret token material and must be stored securely. Do not deserialize
@@ -399,11 +399,11 @@ impl PendingSpend {
     }
 
     /// Deserialize a pending spend previously produced by [`PendingSpend::to_bytes`] for the
-    /// application-supplied issuance context `ctx_iss`, recomputing the commitment from the
+    /// application-supplied credential context `ctx_cred`, recomputing the commitment from the
     /// opening so inconsistent state is unrepresentable.
     ///
     /// Returns [`Error::InvalidEncoding`] if `bytes.len() != PENDING_SPEND_BYTES`.
-    pub fn from_bytes(mut bytes: &[u8], ctx_iss: &Context) -> Result<Self, Error> {
+    pub fn from_bytes(mut bytes: &[u8], ctx_cred: &Context) -> Result<Self, Error> {
         if bytes.len() != PENDING_SPEND_BYTES {
             return Err(Error::InvalidEncoding);
         }
@@ -411,7 +411,7 @@ impl PendingSpend {
         let t = u64::from_le_bytes(read_array(&mut bytes));
         let r = read_array(&mut bytes);
         debug_assert!(bytes.is_empty());
-        let c = commit(&nf, ctx_iss, t, &r);
+        let c = commit(&nf, ctx_cred, t, &r);
         Ok(Self { nf, t, r, c })
     }
 }

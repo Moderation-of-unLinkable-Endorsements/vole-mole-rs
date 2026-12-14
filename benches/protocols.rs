@@ -67,7 +67,7 @@ fn bench_ihat(c: &mut Criterion) {
 fn bench_act(c: &mut Criterion) {
     const T_INIT: u64 = 1000;
     const D: u64 = 1;
-    let ctx_iss: act::Context = filled(0x10);
+    let ctx_cred: act::Context = filled(0x10);
     let cd: act::ChallengeDigest = filled(0x70);
     let sk = act::IssueKey::new(&filled(0x60));
     let pk = sk.verify_key();
@@ -76,32 +76,32 @@ fn bench_act(c: &mut Criterion) {
     let mut g = c.benchmark_group("act");
     g.sample_size(30).measurement_time(Duration::from_secs(3));
 
-    g.bench_function("IssueRequest", |b| b.iter(|| black_box(act::issue_request(&ctx_iss, &mut rng))));
-    let (pending, req) = act::issue_request(&ctx_iss, &mut rng);
+    g.bench_function("IssueRequest", |b| b.iter(|| black_box(act::issue_request(&ctx_cred, &mut rng))));
+    let (pending, req) = act::issue_request(&ctx_cred, &mut rng);
     g.bench_function("IssueResponse", |b| {
-        b.iter(|| black_box(act::issue_response(&sk, &req, &ctx_iss, T_INIT).unwrap()))
+        b.iter(|| black_box(act::issue_response(&sk, &req, &ctx_cred, T_INIT).unwrap()))
     });
-    let resp = act::issue_response(&sk, &req, &ctx_iss, T_INIT).unwrap();
+    let resp = act::issue_response(&sk, &req, &ctx_cred, T_INIT).unwrap();
     g.bench_function("FinalizeIssue", |b| b.iter(|| black_box(pending.finalize_issue(pk, &resp).unwrap())));
 
     let token = pending.finalize_issue(pk, &resp).unwrap();
     g.bench_function("SpendRequest", |b| {
-        b.iter(|| black_box(token.spend_request(pk, D, &ctx_iss, &cd, &mut rng).unwrap()))
+        b.iter(|| black_box(token.spend_request(pk, D, &ctx_cred, &cd, &mut rng).unwrap()))
     });
-    let (pend, sreq) = token.spend_request(pk, D, &ctx_iss, &cd, &mut rng).unwrap();
-    g.bench_function("VerifySpend", |b| b.iter(|| black_box(act::verify_spend(pk, &sreq, &ctx_iss, &cd).unwrap())));
+    let (pend, sreq) = token.spend_request(pk, D, &ctx_cred, &cd, &mut rng).unwrap();
+    g.bench_function("VerifySpend", |b| b.iter(|| black_box(act::verify_spend(pk, &sreq, &ctx_cred, &cd).unwrap())));
     g.bench_function("IssueRefund", |b| {
         b.iter_batched(
-            || act::verify_spend(pk, &sreq, &ctx_iss, &cd).unwrap(),
+            || act::verify_spend(pk, &sreq, &ctx_cred, &cd).unwrap(),
             |pending_refund| black_box(pending_refund.issue_refund(&sk, 0).unwrap()),
             BatchSize::SmallInput,
         )
     });
-    let sresp = act::verify_spend(pk, &sreq, &ctx_iss, &cd).unwrap().issue_refund(&sk, 0).unwrap();
+    let sresp = act::verify_spend(pk, &sreq, &ctx_cred, &cd).unwrap().issue_refund(&sk, 0).unwrap();
     let pend_bytes = pend.to_bytes();
     g.bench_function("FinalizeSpend", |b| {
         b.iter_batched(
-            || act::PendingSpend::from_bytes(&pend_bytes, &ctx_iss).unwrap(),
+            || act::PendingSpend::from_bytes(&pend_bytes, &ctx_cred).unwrap(),
             |p| black_box(p.finalize_spend(pk, &sresp).unwrap()),
             BatchSize::SmallInput,
         )

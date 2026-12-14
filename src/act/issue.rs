@@ -25,7 +25,7 @@ const ISSUE_COM_TO_WIT: InputMap =
 
 pub(super) struct IssueRelation {
     c: Commitment,
-    ctx_iss: Context,
+    ctx_cred: Context,
 }
 
 impl Relation for IssueRelation {
@@ -41,23 +41,23 @@ impl Relation for IssueRelation {
     }
 
     fn hash_instance(&self, h: &mut Shake128) {
-        h.update(&self.c).update(&self.ctx_iss);
+        h.update(&self.c).update(&self.ctx_cred);
     }
 
     fn constraints<Q: Qs>(&self, q: &mut Q, _chal2: &[u8; QS_CHALLENGE_BYTES]) {
         add_bit_constraints(q, 8 * ISSUE_WITNESS_BYTES);
-        let public = com_state(&[0; NF_BYTES], &self.ctx_iss, 0, &[0; R_BYTES]);
+        let public = com_state(&[0; NF_BYTES], &self.ctx_cred, 0, &[0; R_BYTES]);
         let input = qs_input(q, &public, &ISSUE_COM_TO_WIT);
         let out = qs_keccak(q, &input, ISSUE_WIT_OFF_STATES, 8 * COMMITMENT_BYTES);
         add_output_constraints(q, &out, &self.c);
     }
 }
 
-pub(super) fn encode_issue_witness(nf: &Nullifier, ctx_iss: &Context, r: &Opening) -> Vec<u8> {
+pub(super) fn encode_issue_witness(nf: &Nullifier, ctx_cred: &Context, r: &Opening) -> Vec<u8> {
     let mut w = vec![0u8; ISSUE_WITNESS_BYTES];
     w[ISSUE_WIT_OFF_R..][..R_BYTES].copy_from_slice(r);
     w[ISSUE_WIT_OFF_NF..][..NF_BYTES].copy_from_slice(nf);
-    keccak800::encode_committed_states(&mut w[ISSUE_WIT_OFF_STATES..], com_state(nf, ctx_iss, 0, r));
+    keccak800::encode_committed_states(&mut w[ISSUE_WIT_OFF_STATES..], com_state(nf, ctx_cred, 0, r));
     w
 }
 
@@ -65,43 +65,43 @@ pub(super) const ISSUE_PROOF_BYTES: usize = voleith::proof_bytes::<IssueRelation
 pub const ISSUE_REQUEST_BYTES: usize = COMMITMENT_BYTES + ISSUE_PROOF_BYTES;
 const _: () = assert!(ISSUE_PROOF_BYTES == 7000);
 
-/// Generate an issue request for the issuance context. Returns the Client's pending token and the
+/// Generate an issue request for the credential context. Returns the Client's pending token and the
 /// request to send to the Issuer.
 ///
 /// The Issuer assigns the token's initial balance in its response.
-pub fn issue_request(ctx_iss: &Context, rng: &mut (impl CryptoRng + ?Sized)) -> (PendingToken, Vec<u8>) {
+pub fn issue_request(ctx_cred: &Context, rng: &mut (impl CryptoRng + ?Sized)) -> (PendingToken, Vec<u8>) {
     let mut seed = [0u8; SEED_BYTES];
     rng.fill_bytes(&mut seed);
-    issue_request_with_seed(ctx_iss, &seed)
+    issue_request_with_seed(ctx_cred, &seed)
 }
 
-pub(super) fn issue_request_with_seed(ctx_iss: &Context, seed: &Seed) -> (PendingToken, Vec<u8>) {
+pub(super) fn issue_request_with_seed(ctx_cred: &Context, seed: &Seed) -> (PendingToken, Vec<u8>) {
     let (nf, r, rho) = expand_seed(&ISSUE_SEED_DST, seed);
-    let c = commit(&nf, ctx_iss, 0, &r);
-    let w = encode_issue_witness(&nf, ctx_iss, &r);
-    let proof = voleith::prove(&IssueRelation { c, ctx_iss: *ctx_iss }, &w, &rho);
+    let c = commit(&nf, ctx_cred, 0, &r);
+    let w = encode_issue_witness(&nf, ctx_cred, &r);
+    let proof = voleith::prove(&IssueRelation { c, ctx_cred: *ctx_cred }, &w, &rho);
     let mut req = Vec::with_capacity(ISSUE_REQUEST_BYTES);
     req.extend_from_slice(&c);
     req.extend_from_slice(&proof);
     (PendingToken { nf, r, c }, req)
 }
 
-/// Respond to an issue request for the issuance context with the Issuer's issuance key, assigning
+/// Respond to an issue request for the credential context with the Issuer's issuance key, assigning
 /// the token an initial balance of `initial_credits`.
 ///
 /// Returns [`Error::InvalidRequest`] if the request has the wrong length or its proof doesn't
-/// verify for `ctx_iss`, and [`Error::SigningFailed`] if signature derivation fails.
+/// verify for `ctx_cred`, and [`Error::SigningFailed`] if signature derivation fails.
 pub fn issue_response(
     sk: &IssueKey,
     request: &[u8],
-    ctx_iss: &Context,
+    ctx_cred: &Context,
     initial_credits: Credits,
 ) -> Result<IssueResponse, Error> {
     if request.len() != ISSUE_REQUEST_BYTES {
         return Err(Error::InvalidRequest);
     }
     let c: Commitment = request[..COMMITMENT_BYTES].try_into().unwrap();
-    if !voleith::verify(&IssueRelation { c, ctx_iss: *ctx_iss }, &request[COMMITMENT_BYTES..]) {
+    if !voleith::verify(&IssueRelation { c, ctx_cred: *ctx_cred }, &request[COMMITMENT_BYTES..]) {
         return Err(Error::InvalidRequest);
     }
     let s = sk.derive_preimage(&tag(&c, initial_credits)).map_err(|_| Error::SigningFailed)?;
