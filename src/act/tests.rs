@@ -20,7 +20,7 @@ use super::*;
 use crate::circuit::keccak800::{NUM_COMMITTED_STATES, SEGMENT_START};
 use crate::kat::*;
 
-fn spend_witness(tok: &Token, p: &PendingSpend, d: Credits, ctx_iss: &Context) -> Vec<u8> {
+fn spend_witness(tok: &Token, p: &PendingSpend, d: Credits, ctx_cred: &Context) -> Vec<u8> {
     let st = spend::SpendState {
         nf: tok.nf,
         t: tok.t,
@@ -31,7 +31,7 @@ fn spend_witness(tok: &Token, p: &PendingSpend, d: Credits, ctx_iss: &Context) -
         t_next: p.t,
         r_next: p.r,
     };
-    spend::encode_spend_witness(&st, d, ctx_iss)
+    spend::encode_spend_witness(&st, d, ctx_cred)
 }
 
 struct KatSpend {
@@ -43,7 +43,7 @@ struct KatSpend {
 
 struct KatCase {
     issue_seed: Seed,
-    ctx_iss: Context,
+    ctx_cred: Context,
     t_init: Credits,
     issuer_sk: [u8; ISSUE_KEY_BYTES],
     spends: Vec<KatSpend>,
@@ -55,7 +55,7 @@ fn kat_cases() -> Vec<KatCase> {
         // Spend nothing, then spend the only credit.
         KatCase {
             issue_seed: [0; SEED_BYTES],
-            ctx_iss: [0; CTX_BYTES],
+            ctx_cred: [0; CTX_BYTES],
             t_init: 1,
             issuer_sk: filled(0x60),
             spends: vec![
@@ -66,7 +66,7 @@ fn kat_cases() -> Vec<KatCase> {
         // Spend with a refund, then spend the whole balance, including the refund.
         KatCase {
             issue_seed: filled(0x50),
-            ctx_iss: filled(0x10),
+            ctx_cred: filled(0x10),
             t_init: 100,
             issuer_sk: filled(0x61),
             spends: vec![spend(filled(0x90), filled(0x71), 30, 3), spend(filled(0xa0), filled(0x72), 73, 5)],
@@ -74,7 +74,7 @@ fn kat_cases() -> Vec<KatCase> {
         // Maximum credit values: t + x overflows 64 bits in the second spend.
         KatCase {
             issue_seed: [0xff; SEED_BYTES],
-            ctx_iss: [0xff; CTX_BYTES],
+            ctx_cred: [0xff; CTX_BYTES],
             t_init: Credits::MAX,
             issuer_sk: filled(0x62),
             spends: vec![
@@ -90,8 +90,8 @@ fn generate_kat() -> Value {
     for (i, kat) in kat_cases().iter().enumerate() {
         let sk = IssueKey::new(&kat.issuer_sk);
         let vk = sk.verify_key();
-        let (pending, request) = issue::issue_request_with_seed(&kat.ctx_iss, &kat.issue_seed);
-        let response = issue_response(&sk, &request, &kat.ctx_iss, kat.t_init)
+        let (pending, request) = issue::issue_request_with_seed(&kat.ctx_cred, &kat.issue_seed);
+        let response = issue_response(&sk, &request, &kat.ctx_cred, kat.t_init)
             .unwrap_or_else(|e| panic!("issuance proof of case {i} verifies: {e}"));
         let (nf, r) = (pending.nf, pending.r);
         let mut token = pending.finalize_issue(vk, &response).expect("issuance finalizes");
@@ -103,10 +103,10 @@ fn generate_kat() -> Value {
         for s in &kat.spends {
             let prev = Token::from_bytes(&token.to_bytes()).unwrap();
             let (pend, request) =
-                token.spend_request_with_seed(vk, s.d, &kat.ctx_iss, &s.challenge_digest, &s.seed).unwrap();
+                token.spend_request_with_seed(vk, s.d, &kat.ctx_cred, &s.challenge_digest, &s.seed).unwrap();
             assert!(nullifiers.insert(pend.nf), "repeated nullifier in case {i}");
-            let witness = spend_witness(&prev, &pend, s.d, &kat.ctx_iss);
-            let pending_refund = verify_spend(vk, &request, &kat.ctx_iss, &s.challenge_digest)
+            let witness = spend_witness(&prev, &pend, s.d, &kat.ctx_cred);
+            let pending_refund = verify_spend(vk, &request, &kat.ctx_cred, &s.challenge_digest)
                 .unwrap_or_else(|e| panic!("spend proof of case {i} verifies: {e}"));
             assert!(pending_refund.nf() == &prev.nf && pending_refund.spent() == s.d);
             let resp = pending_refund.issue_refund(&sk, s.refund).expect("refund issues");
@@ -130,13 +130,13 @@ fn generate_kat() -> Value {
 
         cases.push(json!({
             "issue_seed": hex(&kat.issue_seed),
-            "ctx_iss": hex(&kat.ctx_iss),
+            "ctx_cred": hex(&kat.ctx_cred),
             "t_init": kat.t_init,
             "issuer_sk": hex(&kat.issuer_sk),
             "nf": hex(&nf),
             "r": hex(&r),
-            "commitment": hex(&commit(&nf, &kat.ctx_iss, 0, &r)),
-            "issue_witness": hex(&issue::encode_issue_witness(&nf, &kat.ctx_iss, &r)),
+            "commitment": hex(&commit(&nf, &kat.ctx_cred, 0, &r)),
+            "issue_witness": hex(&issue::encode_issue_witness(&nf, &kat.ctx_cred, &r)),
             "issue_request": hex(&request),
             "issue_response": hex(&response),
             "spends": spends,
@@ -174,9 +174,9 @@ fn act_kat_is_generated() {
     });
 }
 
-fn issue_token(sk: &IssueKey, initial_credits: Credits, ctx_iss: &Context, seed_byte: u8) -> Token {
-    let (pending, req) = issue::issue_request_with_seed(ctx_iss, &[seed_byte; SEED_BYTES]);
-    let resp = issue_response(sk, &req, ctx_iss, initial_credits).expect("valid issue request");
+fn issue_token(sk: &IssueKey, initial_credits: Credits, ctx_cred: &Context, seed_byte: u8) -> Token {
+    let (pending, req) = issue::issue_request_with_seed(ctx_cred, &[seed_byte; SEED_BYTES]);
+    let resp = issue_response(sk, &req, ctx_cred, initial_credits).expect("valid issue request");
     pending.finalize_issue(sk.verify_key(), &resp).expect("valid issue response")
 }
 
@@ -224,7 +224,7 @@ fn issue_negative_cases() {
     too_long.push(0);
     assert_eq!(issue_response(&sk, &too_long, &ctx, initial_credits), Err(Error::InvalidRequest));
 
-    // Wrong issuance context.
+    // Wrong credential context.
     assert_eq!(issue_response(&sk, &req, &wrong_ctx, initial_credits), Err(Error::InvalidRequest));
 
     // Commitment and proof byte tampering.
@@ -269,7 +269,7 @@ fn spend_negative_cases() {
 
     let token = issue_token(&sk, 10, &ctx, 22);
 
-    // Wrong issuer key or issuance context.
+    // Wrong issuer key or credential context.
     let err = token.spend_request_with_seed(other_sk.verify_key(), 1, &ctx, &cd, &[23u8; SEED_BYTES]).unwrap_err();
     assert_eq!(err, Error::WrongIssuer);
     let err = token.spend_request_with_seed(vk, 1, &wrong_ctx, &cd, &[23u8; SEED_BYTES]).unwrap_err();
@@ -290,7 +290,7 @@ fn spend_negative_cases() {
     too_long.push(0);
     assert_eq!(verify_spend(vk, &too_long, &ctx, &cd), Err(Error::InvalidRequest));
 
-    // Wrong issuance context, wrong challenge digest (first/last byte bit flip), or wrong verification key.
+    // Wrong credential context, wrong challenge digest (first/last byte bit flip), or wrong verification key.
     assert_eq!(verify_spend(vk, &sreq, &wrong_ctx, &cd), Err(Error::InvalidRequest));
     for pos in [0, CHALLENGE_DIGEST_BYTES - 1] {
         let mut wrong_cd = cd;
@@ -425,7 +425,7 @@ fn spend_u64_max_boundaries() {
 
 #[test]
 fn serialization_roundtrip_and_validation() {
-    let ctx_iss: Context = [0x11; CTX_BYTES];
+    let ctx_cred: Context = [0x11; CTX_BYTES];
     let wrong_ctx: Context = [0x99; CTX_BYTES];
     let cd: ChallengeDigest = [0x55; CHALLENGE_DIGEST_BYTES];
     let sk = IssueKey::new(&[0x22; ISSUE_KEY_BYTES]);
@@ -434,28 +434,28 @@ fn serialization_roundtrip_and_validation() {
     // PendingToken roundtrip, redacted Debug, validation, and tamper detection.
     assert_eq!(PENDING_TOKEN_BYTES, 40);
     assert_eq!(PENDING_SPEND_BYTES, 48);
-    let (pending, req) = issue::issue_request_with_seed(&ctx_iss, &[0x33; SEED_BYTES]);
+    let (pending, req) = issue::issue_request_with_seed(&ctx_cred, &[0x33; SEED_BYTES]);
     assert_eq!(format!("{pending:?}"), "PendingToken { .. }");
     let pending_bytes = pending.to_bytes();
     assert_eq!(
-        PendingToken::from_bytes(&pending_bytes[..PENDING_TOKEN_BYTES - 1], &ctx_iss).unwrap_err(),
+        PendingToken::from_bytes(&pending_bytes[..PENDING_TOKEN_BYTES - 1], &ctx_cred).unwrap_err(),
         Error::InvalidEncoding
     );
     assert_eq!(
-        PendingToken::from_bytes(&[0u8; PENDING_TOKEN_BYTES + 1], &ctx_iss).unwrap_err(),
+        PendingToken::from_bytes(&[0u8; PENDING_TOKEN_BYTES + 1], &ctx_cred).unwrap_err(),
         Error::InvalidEncoding
     );
 
-    let pending2 = PendingToken::from_bytes(&pending_bytes, &ctx_iss).unwrap();
+    let pending2 = PendingToken::from_bytes(&pending_bytes, &ctx_cred).unwrap();
     assert_eq!(pending2.to_bytes(), pending_bytes);
-    let resp = issue_response(&sk, &req, &ctx_iss, 100).unwrap();
-    // Deserializing with the wrong ctx_iss or flipping any field recomputes a different commitment.
+    let resp = issue_response(&sk, &req, &ctx_cred, 100).unwrap();
+    // Deserializing with the wrong ctx_cred or flipping any field recomputes a different commitment.
     let bad_ctx_pending = PendingToken::from_bytes(&pending_bytes, &wrong_ctx).unwrap();
     assert_eq!(bad_ctx_pending.finalize_issue(vk, &resp).unwrap_err(), Error::InvalidResponse);
     for off in [0, NF_BYTES, PENDING_TOKEN_BYTES - 1] {
         let mut tampered = pending_bytes;
         tampered[off] ^= 1;
-        let bad_pending = PendingToken::from_bytes(&tampered, &ctx_iss).unwrap();
+        let bad_pending = PendingToken::from_bytes(&tampered, &ctx_cred).unwrap();
         assert_eq!(bad_pending.finalize_issue(vk, &resp).unwrap_err(), Error::InvalidResponse);
     }
     let token = pending2.finalize_issue(vk, &resp).unwrap();
@@ -471,28 +471,28 @@ fn serialization_roundtrip_and_validation() {
     assert_eq!(token2.balance(), Some(100));
 
     // PendingSpend roundtrip, redacted Debug, validation (including t == 0 change), and tamper detection.
-    let (pend_spend, sreq) = token2.spend_request_with_seed(vk, 100, &ctx_iss, &cd, &[0x44; SEED_BYTES]).unwrap();
+    let (pend_spend, sreq) = token2.spend_request_with_seed(vk, 100, &ctx_cred, &cd, &[0x44; SEED_BYTES]).unwrap();
     assert_eq!(format!("{pend_spend:?}"), "PendingSpend { .. }");
     let pend_bytes = pend_spend.to_bytes();
     assert_eq!(
-        PendingSpend::from_bytes(&pend_bytes[..PENDING_SPEND_BYTES - 1], &ctx_iss).unwrap_err(),
+        PendingSpend::from_bytes(&pend_bytes[..PENDING_SPEND_BYTES - 1], &ctx_cred).unwrap_err(),
         Error::InvalidEncoding
     );
     assert_eq!(
-        PendingSpend::from_bytes(&[0u8; PENDING_SPEND_BYTES + 1], &ctx_iss).unwrap_err(),
+        PendingSpend::from_bytes(&[0u8; PENDING_SPEND_BYTES + 1], &ctx_cred).unwrap_err(),
         Error::InvalidEncoding
     );
-    let pend_spend2 = PendingSpend::from_bytes(&pend_bytes, &ctx_iss).unwrap();
+    let pend_spend2 = PendingSpend::from_bytes(&pend_bytes, &ctx_cred).unwrap();
     assert_eq!(pend_spend2.to_bytes(), pend_bytes);
-    let pending_refund = verify_spend(vk, &sreq, &ctx_iss, &cd).unwrap();
+    let pending_refund = verify_spend(vk, &sreq, &ctx_cred, &cd).unwrap();
     let sr = pending_refund.issue_refund(&sk, 25).unwrap();
-    // Deserializing with the wrong ctx_iss or flipping any field recomputes a different commitment.
+    // Deserializing with the wrong ctx_cred or flipping any field recomputes a different commitment.
     let bad_ctx_pend = PendingSpend::from_bytes(&pend_bytes, &wrong_ctx).unwrap();
     assert_eq!(bad_ctx_pend.finalize_spend(vk, &sr).unwrap_err(), Error::InvalidResponse);
     for off in [0, NF_BYTES, NF_BYTES + CREDIT_BYTES] {
         let mut tampered = pend_bytes;
         tampered[off] ^= 1;
-        let bad_pend = PendingSpend::from_bytes(&tampered, &ctx_iss).unwrap();
+        let bad_pend = PendingSpend::from_bytes(&tampered, &ctx_cred).unwrap();
         assert_eq!(bad_pend.finalize_spend(vk, &sr).unwrap_err(), Error::InvalidResponse);
     }
     let change = pend_spend2.finalize_spend(vk, &sr).unwrap();
@@ -503,17 +503,17 @@ fn serialization_roundtrip_and_validation() {
 
 #[test]
 fn zero_spend_and_error_variants() {
-    let ctx_iss: Context = [0x61; CTX_BYTES];
+    let ctx_cred: Context = [0x61; CTX_BYTES];
     let cd: ChallengeDigest = [0x65; CHALLENGE_DIGEST_BYTES];
     let sk = IssueKey::new(&[0x62; ISSUE_KEY_BYTES]);
     let vk = sk.verify_key();
 
     // Spend with d == 0 satisfies the circuit; callers must check `spent()` themselves.
-    let token = issue_token(&sk, 40, &ctx_iss, 0x63);
+    let token = issue_token(&sk, 40, &ctx_cred, 0x63);
     let expected_nf = token.nf;
-    let (pend_spend, mut sreq) = token.spend_request_with_seed(vk, 0, &ctx_iss, &cd, &[0x64; SEED_BYTES]).unwrap();
+    let (pend_spend, mut sreq) = token.spend_request_with_seed(vk, 0, &ctx_cred, &cd, &[0x64; SEED_BYTES]).unwrap();
 
-    let pending_refund = verify_spend(vk, &sreq, &ctx_iss, &cd).unwrap();
+    let pending_refund = verify_spend(vk, &sreq, &ctx_cred, &cd).unwrap();
     assert_eq!(pending_refund.nf(), &expected_nf);
     assert_eq!(pending_refund.spent(), 0);
     let sr = pending_refund.issue_refund(&sk, 15).unwrap();
@@ -524,8 +524,8 @@ fn zero_spend_and_error_variants() {
 
     // Corrupted proof fails verify_spend.
     sreq[NF_BYTES + CREDIT_BYTES + COMMITMENT_BYTES] ^= 1;
-    assert_eq!(verify_spend(vk, &sreq, &ctx_iss, &cd).unwrap_err(), Error::InvalidRequest);
-    assert_eq!(verify_spend(vk, &sreq[..10], &ctx_iss, &cd).unwrap_err(), Error::InvalidRequest);
+    assert_eq!(verify_spend(vk, &sreq, &ctx_cred, &cd).unwrap_err(), Error::InvalidRequest);
+    assert_eq!(verify_spend(vk, &sreq[..10], &ctx_cred, &cd).unwrap_err(), Error::InvalidRequest);
 }
 
 #[test]

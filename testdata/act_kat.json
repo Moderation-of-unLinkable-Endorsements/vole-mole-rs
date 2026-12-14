@@ -13,7 +13,7 @@
   "cases": [
     {
       "issue_seed": "0000000000000000000000000000000000000000000000000000000000000000",
-      "ctx_iss": "00000000000000000000000000000000",
+      "ctx_cred": "00000000000000000000000000000000",
       "t_init": 1,
       "issuer_sk": "606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f",
       "nf": "ae71c09d61efc8e7c15d892889932def7ddde0d7aef8f820",
@@ -51,7 +51,7 @@
     },
     {
       "issue_seed": "505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f",
-      "ctx_iss": "101112131415161718191a1b1c1d1e1f",
+      "ctx_cred": "101112131415161718191a1b1c1d1e1f",
       "t_init": 100,
       "issuer_sk": "6162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f80",
       "nf": "8eea0a9ddefda10aa0cf801dbc01dbe8492165eaebc44e20",
@@ -89,7 +89,7 @@
     },
     {
       "issue_seed": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
-      "ctx_iss": "ffffffffffffffffffffffffffffffff",
+      "ctx_cred": "ffffffffffffffffffffffffffffffff",
       "t_init": 18446744073709551615,
       "issuer_sk": "62636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f8081",
       "nf": "0ebe617bc34b2bf1f915bfa05a67edcbfa103627536d1b51",

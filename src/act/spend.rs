@@ -86,7 +86,7 @@ pub(super) struct SpendRelation<'a> {
     nf: Nullifier,
     d: Credits,
     c_next: Commitment,
-    ctx_iss: Context,
+    ctx_cred: Context,
     challenge_digest: ChallengeDigest,
 }
 
@@ -107,7 +107,7 @@ impl Relation for SpendRelation<'_> {
             .update(&self.nf)
             .update(&self.d.to_le_bytes())
             .update(&self.c_next)
-            .update(&self.ctx_iss)
+            .update(&self.ctx_cred)
             .update(&self.challenge_digest);
     }
 
@@ -129,7 +129,7 @@ impl Relation for SpendRelation<'_> {
         }
 
         // V1: Com() and Tag().
-        let public = com_state(&self.nf, &self.ctx_iss, 0, &[0; R_BYTES]);
+        let public = com_state(&self.nf, &self.ctx_cred, 0, &[0; R_BYTES]);
         let input = qs_input(q, &public, &SPEND_COM_TO_WIT);
         let com_out = qs_keccak(q, &input, SPEND_WIT_OFF_COM_STATES, 8 * COMMITMENT_BYTES);
         for (i, o) in com_out.iter().enumerate() {
@@ -154,7 +154,7 @@ impl Relation for SpendRelation<'_> {
         q.add_constraint::<OUTPUT_DEGREE>(&x);
 
         // V2: Com() of the updated state.
-        let public = com_state(&[0; NF_BYTES], &self.ctx_iss, 0, &[0; R_BYTES]);
+        let public = com_state(&[0; NF_BYTES], &self.ctx_cred, 0, &[0; R_BYTES]);
         let input = qs_input(q, &public, &SPEND_COM_NEXT_TO_WIT);
         let out = qs_keccak(q, &input, SPEND_WIT_OFF_COM_NEXT_STATES, 8 * COMMITMENT_BYTES);
         add_output_constraints(q, &out, &self.c_next);
@@ -172,10 +172,10 @@ pub(super) struct SpendState {
     pub(super) r_next: Opening,
 }
 
-pub(super) fn encode_spend_witness(st: &SpendState, d: Credits, ctx_iss: &Context) -> Vec<u8> {
+pub(super) fn encode_spend_witness(st: &SpendState, d: Credits, ctx_cred: &Context) -> Vec<u8> {
     let mut w = vec![0u8; SPEND_WITNESS_BYTES];
     let mut put = |off: usize, b: &[u8]| w[off..off + b.len()].copy_from_slice(b);
-    let com_in = com_state(&st.nf, ctx_iss, st.t, &st.r);
+    let com_in = com_state(&st.nf, ctx_cred, st.t, &st.r);
     let c: Commitment = keccak800::keccak_p800(com_in)[..COMMITMENT_BYTES].try_into().unwrap();
     put(SPEND_WIT_OFF_R, &st.r);
     put(SPEND_WIT_OFF_T, &st.t.to_le_bytes());
@@ -191,7 +191,7 @@ pub(super) fn encode_spend_witness(st: &SpendState, d: Credits, ctx_iss: &Contex
     keccak800::encode_committed_states(&mut w[SPEND_WIT_OFF_TAG_STATES..], tag_state(&c, st.x));
     keccak800::encode_committed_states(
         &mut w[SPEND_WIT_OFF_COM_NEXT_STATES..],
-        com_state(&st.nf_next, ctx_iss, st.t_next, &st.r_next),
+        com_state(&st.nf_next, ctx_cred, st.t_next, &st.r_next),
     );
     w
 }
@@ -207,7 +207,7 @@ const REQ_OFF_PROOF: usize = REQ_OFF_C_NEXT + COMMITMENT_BYTES;
 
 impl Token {
     /// Generate a request to spend `d` of the token's credits, where the token was issued by the
-    /// Issuer with verification key `vk` for the issuance context. `challenge_digest` binds the
+    /// Issuer with verification key `vk` for the credential context. `challenge_digest` binds the
     /// challenge that triggered the spend to the proof; [`spend_response`] must be called with
     /// the same digest. Returns the pending spend and the request to send to the Issuer.
     ///
@@ -221,31 +221,31 @@ impl Token {
     /// allow zero-credit spends must reject `d == 0`.
     ///
     /// Returns:
-    /// - [`Error::WrongIssuer`] if the token wasn't issued by `vk` for `ctx_iss`,
+    /// - [`Error::WrongIssuer`] if the token wasn't issued by `vk` for `ctx_cred`,
     /// - [`Error::InsufficientBalance`] if `d` exceeds `credit() + refund()`,
     /// - [`Error::ChangeOverflow`] if `credit() + refund() - d` exceeds [`Credits::MAX`].
     pub fn spend_request(
         &self,
         vk: &VerifyKey,
         d: Credits,
-        ctx_iss: &Context,
+        ctx_cred: &Context,
         challenge_digest: &ChallengeDigest,
         rng: &mut (impl CryptoRng + ?Sized),
     ) -> Result<(PendingSpend, Vec<u8>), Error> {
         let mut seed = [0u8; SEED_BYTES];
         rng.fill_bytes(&mut seed);
-        self.spend_request_with_seed(vk, d, ctx_iss, challenge_digest, &seed)
+        self.spend_request_with_seed(vk, d, ctx_cred, challenge_digest, &seed)
     }
 
     pub(super) fn spend_request_with_seed(
         &self,
         vk: &VerifyKey,
         d: Credits,
-        ctx_iss: &Context,
+        ctx_cred: &Context,
         challenge_digest: &ChallengeDigest,
         seed: &Seed,
     ) -> Result<(PendingSpend, Vec<u8>), Error> {
-        if !bool::from(vk.uov().eval(&self.s).ct_eq(&tag(&commit(&self.nf, ctx_iss, self.t, &self.r), self.x))) {
+        if !bool::from(vk.uov().eval(&self.s).ct_eq(&tag(&commit(&self.nf, ctx_cred, self.t, &self.r), self.x))) {
             return Err(Error::WrongIssuer);
         }
         let (lo, carry) = self.t.overflowing_add(self.x);
@@ -257,15 +257,15 @@ impl Token {
         }
 
         let (nf_next, r_next, rho) = expand_seed(&SPEND_SEED_DST, seed);
-        let c_next = commit(&nf_next, ctx_iss, t_next, &r_next);
+        let c_next = commit(&nf_next, ctx_cred, t_next, &r_next);
         let st = SpendState { nf: self.nf, t: self.t, r: self.r, x: self.x, s: self.s, nf_next, t_next, r_next };
-        let w = encode_spend_witness(&st, d, ctx_iss);
+        let w = encode_spend_witness(&st, d, ctx_cred);
         let rel = SpendRelation {
             vk: vk.uov(),
             nf: self.nf,
             d,
             c_next,
-            ctx_iss: *ctx_iss,
+            ctx_cred: *ctx_cred,
             challenge_digest: *challenge_digest,
         };
         let proof = voleith::prove(&rel, &w, &rho);
@@ -280,25 +280,25 @@ impl Token {
 }
 
 /// Verify a spend request with the Issuer's verification key: check the spend proof for the
-/// given key, issuance context, and challenge digest. On success, returns the
+/// given key, credential context, and challenge digest. On success, returns the
 /// [`PendingRefund`] holding the nullifier of the spent token, the number of credits spent, and
 /// the state needed to respond with [`PendingRefund::issue_refund`].
 ///
 /// Returns [`Error::InvalidRequest`] if the request has the wrong length or its proof doesn't
-/// verify (including if `ctx_iss` or `challenge_digest` doesn't match).
+/// verify (including if `ctx_cred` or `challenge_digest` doesn't match).
 ///
 /// Note that `d == 0` satisfies the spend circuit; callers must enforce `d > 0` or
 /// `d == expected_price` as required by the application.
 ///
 /// It's the caller's responsibility to check that the number of credits spent is what it expects,
-/// to record the nullifier of every token spent under this key and issuance context, and to reject
+/// to record the nullifier of every token spent under this key and credential context, and to reject
 /// a request whose nullifier it has already recorded. Records must be kept for as long as tokens
-/// for this key and issuance context are accepted. The nullifier may be recorded once this
+/// for this key and credential context are accepted. The nullifier may be recorded once this
 /// function succeeds, before calling [`PendingRefund::issue_refund`].
 pub fn verify_spend(
     vk: &VerifyKey,
     request: &[u8],
-    ctx_iss: &Context,
+    ctx_cred: &Context,
     challenge_digest: &ChallengeDigest,
 ) -> Result<PendingRefund, Error> {
     if request.len() != SPEND_REQUEST_BYTES {
@@ -307,7 +307,7 @@ pub fn verify_spend(
     let nf: Nullifier = request[..NF_BYTES].try_into().unwrap();
     let d = u64::from_le_bytes(request[REQ_OFF_D..REQ_OFF_C_NEXT].try_into().unwrap());
     let c_next: Commitment = request[REQ_OFF_C_NEXT..REQ_OFF_PROOF].try_into().unwrap();
-    let rel = SpendRelation { vk: vk.uov(), nf, d, c_next, ctx_iss: *ctx_iss, challenge_digest: *challenge_digest };
+    let rel = SpendRelation { vk: vk.uov(), nf, d, c_next, ctx_cred: *ctx_cred, challenge_digest: *challenge_digest };
     if !voleith::verify(&rel, &request[REQ_OFF_PROOF..]) {
         return Err(Error::InvalidRequest);
     }
