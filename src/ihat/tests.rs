@@ -304,10 +304,11 @@ fn binary_selector_soundness() {
             encode_selector(&mut w, n, idx);
             let mut q = EvalQs::from_bytes(&w);
             let bits = add_selector_constraints(&mut q, n, 0);
-            let got = mux_select(&q, vals.clone(), &bits);
+            let vvals: Vec<_> = vals.iter().copied().map(crate::voleith::qs::vval).collect();
+            let got = mux_select(&q, vvals, &bits);
             if idx < n {
                 assert_eq!(q.unsatisfied, 0, "n={n}, idx={idx} should be valid");
-                assert_eq!(got, vals[idx], "n={n}, idx={idx} selected wrong element");
+                assert_eq!(got.top, vals[idx], "n={n}, idx={idx} selected wrong element");
             } else {
                 assert!(q.unsatisfied > 0, "n={n}, idx={idx} out of range must be rejected");
             }
@@ -574,58 +575,77 @@ impl EvalQs {
 }
 
 impl Qs for EvalQs {
-    type Bit<const D: usize> = Block;
-    type Val<const D: usize> = Block;
+    type Mac = ();
 
-    fn witness_bit(&self, i: usize) -> Block {
-        self.bits[i]
+    fn witness_bit(&self, i: usize) -> crate::voleith::qs::VBit<1> {
+        crate::voleith::qs::vbit(self.bits[i])
     }
-    fn bit_const<const D: usize>(&self, b: bool) -> Block {
-        if b { Self::ONE } else { Block::ZERO }
+    fn bit_const<const D: usize>(&self, b: bool) -> crate::voleith::qs::VBit<D> {
+        crate::voleith::qs::vbit(if b { Self::ONE } else { Block::ZERO })
     }
-    fn bit_add<const D: usize>(&self, a: &Block, b: &Block) -> Block {
-        *a ^ *b
+    fn bit_add<const D: usize>(
+        &self,
+        a: &crate::voleith::qs::VBit<D>,
+        b: &crate::voleith::qs::VBit<D>,
+    ) -> crate::voleith::qs::VBit<D> {
+        crate::voleith::qs::vbit(a.v ^ b.v)
     }
-    fn bit_add_one<const D: usize>(&self, a: &Block) -> Block {
-        *a ^ Self::ONE
+    fn bit_add_one<const D: usize>(&self, a: &crate::voleith::qs::VBit<D>) -> crate::voleith::qs::VBit<D> {
+        crate::voleith::qs::vbit(a.v ^ Self::ONE)
     }
-    fn bit_lift<const D: usize, const E: usize>(&self, a: &Block) -> Block {
-        *a
+    fn bit_lift<const D: usize, const E: usize>(&self, a: &crate::voleith::qs::VBit<D>) -> crate::voleith::qs::VBit<E> {
+        crate::voleith::qs::vbit(a.v)
     }
-    fn bit_mul<const A: usize, const B: usize, const C: usize>(&self, a: &Block, b: &Block) -> Block {
-        mul(*a, *b)
+    fn bit_mul<const A: usize, const B: usize, const C: usize>(
+        &self,
+        a: &crate::voleith::qs::VBit<A>,
+        b: &crate::voleith::qs::VBit<B>,
+    ) -> crate::voleith::qs::VBit<C> {
+        crate::voleith::qs::vbit(mul(a.v, b.v))
     }
-    fn bit_to_val<const D: usize>(&self, a: &Block) -> Block {
-        *a
+    fn bit_to_val<const D: usize>(&self, a: &crate::voleith::qs::VBit<D>) -> crate::voleith::qs::VVal<D> {
+        crate::voleith::qs::vval(a.v)
     }
-    fn bit_val_mul<const A: usize, const B: usize, const C: usize>(&self, a: &Block, b: &Block) -> Block {
-        mul(*a, *b)
+    fn bit_val_mul<const A: usize, const B: usize, const C: usize>(
+        &self,
+        a: &crate::voleith::qs::VBit<A>,
+        b: &crate::voleith::qs::VVal<B>,
+    ) -> crate::voleith::qs::VVal<C> {
+        crate::voleith::qs::vval(mul(a.v, b.top))
     }
-    fn val_const<const D: usize>(&self, c: Block) -> Block {
-        c
+    fn val_const<const D: usize>(&self, c: Block) -> crate::voleith::qs::VVal<D> {
+        crate::voleith::qs::vval(c)
     }
-    fn val_add<const D: usize>(&self, a: &Block, b: &Block) -> Block {
-        *a ^ *b
+    fn val_add<const D: usize>(
+        &self,
+        a: &crate::voleith::qs::VVal<D>,
+        b: &crate::voleith::qs::VVal<D>,
+    ) -> crate::voleith::qs::VVal<D> {
+        crate::voleith::qs::vval(a.top ^ b.top)
     }
-    fn val_lift<const D: usize, const E: usize>(&self, a: &Block) -> Block {
-        *a
+    fn val_lift<const D: usize, const E: usize>(&self, a: &crate::voleith::qs::VVal<D>) -> crate::voleith::qs::VVal<E> {
+        crate::voleith::qs::vval(a.top)
     }
-    fn val_mul<const A: usize, const B: usize, const C: usize>(&self, a: &Block, b: &Block) -> Block {
-        mul(*a, *b)
+    fn val_mul<const A: usize, const B: usize, const C: usize>(
+        &self,
+        a: &crate::voleith::qs::VVal<A>,
+        b: &crate::voleith::qs::VVal<B>,
+    ) -> crate::voleith::qs::VVal<C> {
+        crate::voleith::qs::vval(mul(a.top, b.top))
     }
-    fn val_scale<const D: usize>(&self, c: Block, a: &Block) -> Block {
-        mul(c, *a)
+    fn val_scale<const D: usize>(&self, c: Block, a: &crate::voleith::qs::VVal<D>) -> crate::voleith::qs::VVal<D> {
+        crate::voleith::qs::vval(mul(c, a.top))
     }
-    fn combine8<const D: usize>(&self, bits: &[Block; 8]) -> Block {
-        let mut acc = Wide::from(bits[0]);
+    fn combine8<const D: usize>(&self, bits: &[crate::voleith::qs::VBit<D>; 8]) -> crate::voleith::qs::VVal<D> {
+        let mut acc = Wide::from(bits[0].v);
         for j in 1..8 {
-            acc.add_mul(bits[j], EMBED_BASIS[j]);
+            acc.add_mul(bits[j].v, EMBED_BASIS[j]);
         }
-        acc.reduce()
+        crate::voleith::qs::vval(acc.reduce())
     }
-    fn add_constraint<const D: usize>(&mut self, x: &Block) {
+    fn add_constraint<const D: usize>(&mut self, x: &crate::voleith::qs::VVal<D>) {
         assert!(D <= OUTPUT_DEGREE);
-        if !x.is_zero() {
+        if !x.top.is_zero() {
             self.unsatisfied += 1;
         }
     }

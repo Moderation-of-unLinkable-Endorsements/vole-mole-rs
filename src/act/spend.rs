@@ -73,8 +73,8 @@ fn carry_step<Q: Qs, const D: usize, const E: usize>(
     q: &mut Q,
     bit: usize,
     d_pub: Credits,
-    (k1, k2): (Q::Bit<D>, Q::Bit<D>),
-) -> (Q::Bit<E>, Q::Bit<E>) {
+    (k1, k2): (crate::voleith::qs::Bit<Q, D>, crate::voleith::qs::Bit<Q, D>),
+) -> (crate::voleith::qs::Bit<Q, E>, crate::voleith::qs::Bit<Q, E>) {
     let t = q.witness_bit(8 * SPEND_WIT_OFF_T + bit);
     let x = q.witness_bit(8 * SPEND_WIT_OFF_X + bit);
     let tn = q.witness_bit(8 * SPEND_WIT_OFF_T_NEXT + bit);
@@ -188,7 +188,7 @@ impl Relation for SpendRelation<'_> {
         let tag_out = qs_keccak(q, &input, SPEND_WIT_OFF_TAG_STATES, 8 * M);
 
         let l = Combination::new(chal2, &SPEND_COMBINE_DST);
-        let s: [Q::Val<1>; N] = core::array::from_fn(|i| q.witness_byte(SPEND_WIT_OFF_S + i));
+        let s: [crate::voleith::qs::Val<Q, 1>; N] = core::array::from_fn(|i| q.witness_byte(SPEND_WIT_OFF_S + i));
         let lp = qs_eval_combined_public_map(q, self.pk, &s, &l);
         let mut ly = q.val_const::<OUTPUT_DEGREE>(Block::ZERO);
         for k in 0..M {

@@ -29,7 +29,7 @@ pub fn add_bit_constraints<Q: Qs>(q: &mut Q, n: usize) {
 }
 
 /// The first 8 * bytes.len() bits of `out` equal `bytes`.
-pub fn add_output_constraints<Q: Qs>(q: &mut Q, out: &[Q::Bit<OUTPUT_DEGREE>], bytes: &[u8]) {
+pub fn add_output_constraints<Q: Qs>(q: &mut Q, out: &[crate::voleith::qs::Bit<Q, OUTPUT_DEGREE>], bytes: &[u8]) {
     for i in 0..8 * bytes.len() {
         let x = if (bytes[i / 8] >> (i % 8)) & 1 == 1 { q.bit_add_one(&out[i]) } else { out[i] };
         let v = q.bit_to_val(&x);
