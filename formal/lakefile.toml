@@ -1,0 +1,64 @@
+name = "vole-mole-proofs"
+version = "0.1.0"
+defaultTargets = ["VoleMoleRust", "VoleMoleRefinement"]
+testDriver = "VoleMoleProofsTests"
+enableArtifactCache = true
+restoreAllArtifacts = true
+platformIndependent = true
+
+[leanOptions]
+autoImplicit = false
+weak.linter.mathlibStandardSet = true
+weak.linter.flexible = true
+weak.linter.pythonStyle = false
+weak.linter.checkInitImports = false
+weak.linter.allScriptsDocumented = false
+weak.linter.unicodeLinter = false
+weak.linter.longDeclaration = false
+
+[[cache_service]]
+name = "cslib-frontier"
+kind = "s3"
+artifactEndpoint = "https://complexitycache.csail.mit.edu/a0"
+revisionEndpoint = "https://complexitycache.csail.mit.edu/r0"
+hasPackageScopes = true
+
+# Pin mathlib to cslib-frontier's exact v4.37.0-rc2 revision so Lake's BFS does not
+# prefer aeneas's direct v4.36.0 mathlib edge over cslib-frontier -> cslib -> mathlib.
+[[require]]
+name = "mathlib"
+scope = "leanprover-community"
+git = "https://github.com/leanprover-community/mathlib4"
+rev = "0c200c9b54fe785fbaeea52be8f47c60245788bc"
+
+[[require]]
+name = "cslib-frontier"
+git = "https://github.com/cslib-community/cslib-frontier"
+rev = "343291eac94868c9918fbbde69ce055fc7baaf97"
+
+# Aeneas Lean backend matching release nightly-2026.12.14-b89ab1e.
+# Apply patches/aeneas-v437.patch (2-line Lean 4.37 compat fix) until upstream bumps to v4.37.
+[[require]]
+name = "aeneas"
+git = "https://github.com/AeneasVerif/aeneas"
+rev = "b89ab1eb38812ae8d668fae9974bbb92ca3eb37f"
+subDir = "backends/lean"
+
+[[lean_lib]]
+name = "VoleMoleRust"
+roots = []
+globs = ["VoleMoleRust.+", "VoleMoleRustPR45.+"]
+leanOptions = {weak.linter.mathlibStandardSet = false, weak.linter.style.header = false, weak.linter.dupNamespace = false}
+
+[[lean_lib]]
+name = "VoleMoleRefinement"
+roots = []
+globs = ["VoleMoleRefinement.+"]
+leanOptions = {weak.linter.dupNamespace = false}
+
+[[lean_lib]]
+name = "VoleMoleProofsTests"
+roots = []
+globs = ["VoleMoleProofsTests.+"]
+leanOptions = {weak.linter.style.header = false}
+allowNonModules = true
