@@ -252,10 +252,10 @@ fn encode_selector(b: &mut [u8], num_anchors: usize, i: usize) {
 /// One LSB-to-MSB step of strict less-than `idx < bound` (degree `E = D + 1`).
 fn lt_step<Q: Qs, const D: usize, const E: usize>(
     q: &Q,
-    lt: &Q::Bit<D>,
-    idx_bit: &Q::Bit<1>,
+    lt: &crate::voleith::qs::Bit<Q, D>,
+    idx_bit: &crate::voleith::qs::Bit<Q, 1>,
     bound_bit: bool,
-) -> Q::Bit<E> {
+) -> crate::voleith::qs::Bit<Q, E> {
     let not_idx = q.bit_add_one(idx_bit);
     if bound_bit {
         q.bit_add(&q.bit_lift::<1, E>(&not_idx), &q.bit_mul::<1, D, E>(idx_bit, lt))
@@ -264,37 +264,67 @@ fn lt_step<Q: Qs, const D: usize, const E: usize>(
     }
 }
 
+#[inline(always)]
+fn lt_advance<Q: Qs, const D: usize, const E: usize>(
+    q: &mut Q,
+    lt: crate::voleith::qs::Bit<Q, D>,
+    bits: &[crate::voleith::qs::Bit<Q, 1>],
+    num_anchors: usize,
+) -> Option<crate::voleith::qs::Bit<Q, E>> {
+    let next = lt_step::<Q, D, E>(q, &lt, &bits[D], (num_anchors >> D) & 1 == 1);
+    if bits.len() == E {
+        q.add_constraint::<E>(&q.bit_to_val(&q.bit_add_one(&next)));
+        None
+    } else {
+        Some(next)
+    }
+}
+
+macro_rules! define_lt_chunk {
+    ($name:ident, $in_d:expr => $out_d:expr; $(($d:expr, $e:expr)),+ $(,)?) => {
+        #[inline(always)]
+        fn $name<Q: Qs>(
+            q: &mut Q,
+            lt: crate::voleith::qs::Bit<Q, $in_d>,
+            bits: &[crate::voleith::qs::Bit<Q, 1>],
+            num_anchors: usize,
+        ) -> Option<crate::voleith::qs::Bit<Q, $out_d>> {
+            $(let Some(lt) = lt_advance::<Q, $d, $e>(q, lt, bits, num_anchors) else { return None };)+
+            Some(lt)
+        }
+    };
+}
+define_lt_chunk!(lt_chunk_1_6, 1 => 6; (1, 2), (2, 3), (3, 4), (4, 5), (5, 6));
+define_lt_chunk!(lt_chunk_6_11, 6 => 11; (6, 7), (7, 8), (8, 9), (9, 10), (10, 11));
+define_lt_chunk!(lt_chunk_11_16, 11 => 16; (11, 12), (12, 13), (13, 14), (14, 15), (15, 16));
+define_lt_chunk!(lt_chunk_16_21, 16 => 21; (16, 17), (17, 18), (18, 19), (19, 20), (20, 21));
+define_lt_chunk!(lt_chunk_21_26, 21 => 26; (21, 22), (22, 23), (23, 24), (24, 25), (25, 26));
+define_lt_chunk!(lt_chunk_26_30, 26 => 30; (26, 27), (27, 28), (28, 29), (29, 30));
+
 /// Constrain the `k`-bit binary index `bits` (`2 <= k <= 30`) to satisfy `idx < num_anchors`.
-fn constrain_index_lt<Q: Qs>(q: &mut Q, bits: &[Q::Bit<1>], num_anchors: usize) {
+fn constrain_index_lt<Q: Qs>(q: &mut Q, bits: &[crate::voleith::qs::Bit<Q, 1>], num_anchors: usize) {
     if num_anchors.is_power_of_two() {
         return;
     }
     let lt = if num_anchors & 1 == 1 { q.bit_add_one(&bits[0]) } else { q.bit_const::<1>(false) };
-    macro_rules! steps {
-        ($lt:ident; $(($j:expr, $d:expr, $e:expr)),* $(,)?) => {
-            $(
-                let $lt = lt_step::<Q, $d, $e>(q, &$lt, &bits[$j], (num_anchors >> $j) & 1 == 1);
-                if bits.len() == $e {
-                    q.add_constraint::<$e>(&q.bit_to_val(&q.bit_add_one(&$lt)));
-                    return;
-                }
-            )*
-            unreachable!("selector exceeds MAX_SELECTOR_BITS");
-        };
+    let Some(lt) = lt_chunk_1_6(q, lt, bits, num_anchors) else { return };
+    let Some(lt) = lt_chunk_6_11(q, lt, bits, num_anchors) else { return };
+    let Some(lt) = lt_chunk_11_16(q, lt, bits, num_anchors) else { return };
+    let Some(lt) = lt_chunk_16_21(q, lt, bits, num_anchors) else { return };
+    let Some(lt) = lt_chunk_21_26(q, lt, bits, num_anchors) else { return };
+    if lt_chunk_26_30(q, lt, bits, num_anchors).is_some() {
+        unreachable!("selector exceeds MAX_SELECTOR_BITS");
     }
-    steps!(
-        lt;
-        (1, 1, 2), (2, 2, 3), (3, 3, 4), (4, 4, 5), (5, 5, 6), (6, 6, 7), (7, 7, 8), (8, 8, 9),
-        (9, 9, 10), (10, 10, 11), (11, 11, 12), (12, 12, 13), (13, 13, 14), (14, 14, 15), (15, 15, 16),
-        (16, 16, 17), (17, 17, 18), (18, 18, 19), (19, 19, 20), (20, 20, 21), (21, 21, 22), (22, 22, 23),
-        (23, 23, 24), (24, 24, 25), (25, 25, 26), (26, 26, 27), (27, 27, 28), (28, 28, 29), (29, 29, 30),
-    );
 }
 
 /// Constrain the binary-index selector of the issuing Anchor among `num_anchors > 0` to be a valid
 /// bit-string in `0..num_anchors` with zero padding bits. Returns the `ceil(log2(num_anchors))`
 /// index bits (LSB first).
-fn add_selector_constraints<Q: Qs>(q: &mut Q, num_anchors: usize, wit_off_b: usize) -> Vec<Q::Bit<1>> {
+fn add_selector_constraints<Q: Qs>(
+    q: &mut Q,
+    num_anchors: usize,
+    wit_off_b: usize,
+) -> Vec<crate::voleith::qs::Bit<Q, 1>> {
     let k = selector_bits(num_anchors);
     assert!(k <= MAX_SELECTOR_BITS);
     let total = 8 * selector_bytes(num_anchors);
@@ -313,7 +343,11 @@ fn add_selector_constraints<Q: Qs>(q: &mut Q, num_anchors: usize, wit_off_b: usi
 }
 
 /// One level of a binary multiplexer selecting even (`b = 0`) or odd (`b = 1`) entries.
-fn mux_level<Q: Qs, const D: usize, const E: usize>(q: &Q, vals: &[Q::Val<D>], b: &Q::Bit<1>) -> Vec<Q::Val<E>> {
+fn mux_level<Q: Qs, const D: usize, const E: usize>(
+    q: &Q,
+    vals: &[crate::voleith::qs::Val<Q, D>],
+    b: &crate::voleith::qs::Bit<Q, 1>,
+) -> Vec<crate::voleith::qs::Val<Q, E>> {
     let mut out = Vec::with_capacity(vals.len().div_ceil(2));
     let mut i = 0;
     while i < vals.len() {
@@ -330,31 +364,71 @@ fn mux_level<Q: Qs, const D: usize, const E: usize>(q: &Q, vals: &[Q::Val<D>], b
     out
 }
 
+#[inline(always)]
+fn mux_advance<Q: Qs, const D: usize, const E: usize>(
+    q: &Q,
+    vals: Vec<crate::voleith::qs::Val<Q, D>>,
+    bits: &[crate::voleith::qs::Bit<Q, 1>],
+    j: usize,
+) -> core::result::Result<Vec<crate::voleith::qs::Val<Q, E>>, crate::voleith::qs::Val<Q, OUTPUT_DEGREE>> {
+    let next = mux_level::<Q, D, E>(q, &vals, &bits[j]);
+    if bits.len() == j + 1 { Err(q.val_lift::<E, OUTPUT_DEGREE>(&next[0])) } else { Ok(next) }
+}
+
+macro_rules! define_mux_chunk {
+    ($name:ident, $in_d:expr => $out_d:expr; $(($j:expr, $d:expr, $e:expr)),+ $(,)?) => {
+        #[inline(always)]
+        fn $name<Q: Qs>(
+            q: &Q,
+            vals: Vec<crate::voleith::qs::Val<Q, $in_d>>,
+            bits: &[crate::voleith::qs::Bit<Q, 1>],
+        ) -> core::result::Result<Vec<crate::voleith::qs::Val<Q, $out_d>>, crate::voleith::qs::Val<Q, OUTPUT_DEGREE>> {
+            $(let vals = match mux_advance::<Q, $d, $e>(q, vals, bits, $j) { Ok(v) => v, Err(out) => return Err(out) };)+
+            Ok(vals)
+        }
+    };
+}
+define_mux_chunk!(mux_chunk_0_5, 2 => 7; (0, 2, 3), (1, 3, 4), (2, 4, 5), (3, 5, 6), (4, 6, 7));
+define_mux_chunk!(mux_chunk_5_10, 7 => 12; (5, 7, 8), (6, 8, 9), (7, 9, 10), (8, 10, 11), (9, 11, 12));
+define_mux_chunk!(mux_chunk_10_15, 12 => 17; (10, 12, 13), (11, 13, 14), (12, 14, 15), (13, 15, 16), (14, 16, 17));
+define_mux_chunk!(mux_chunk_15_20, 17 => 22; (15, 17, 18), (16, 18, 19), (17, 19, 20), (18, 20, 21), (19, 21, 22));
+define_mux_chunk!(mux_chunk_20_25, 22 => 27; (20, 22, 23), (21, 23, 24), (22, 24, 25), (23, 25, 26), (24, 26, 27));
+define_mux_chunk!(mux_chunk_25_30, 27 => 32; (25, 27, 28), (26, 28, 29), (27, 29, 30), (28, 30, 31), (29, 31, 32));
+
 /// Select `vals[idx]` via a binary mux tree over the LSB-first index bits `bits`, lifted to
 /// `OUTPUT_DEGREE`.
-fn mux_select<Q: Qs>(q: &Q, vals: Vec<Q::Val<2>>, bits: &[Q::Bit<1>]) -> Q::Val<OUTPUT_DEGREE> {
+fn mux_select<Q: Qs>(
+    q: &Q,
+    vals: Vec<crate::voleith::qs::Val<Q, 2>>,
+    bits: &[crate::voleith::qs::Bit<Q, 1>],
+) -> crate::voleith::qs::Val<Q, OUTPUT_DEGREE> {
     if bits.is_empty() {
         return q.val_lift::<2, OUTPUT_DEGREE>(&vals[0]);
     }
-    macro_rules! levels {
-        ($vals:ident; $(($j:expr, $d:expr, $e:expr)),* $(,)?) => {
-            $(
-                let $vals = mux_level::<Q, $d, $e>(q, &$vals, &bits[$j]);
-                if bits.len() == $j + 1 {
-                    return q.val_lift::<$e, OUTPUT_DEGREE>(&$vals[0]);
-                }
-            )*
-            unreachable!("selector exceeds MAX_SELECTOR_BITS");
-        };
+    let vals = match mux_chunk_0_5(q, vals, bits) {
+        Ok(v) => v,
+        Err(out) => return out,
+    };
+    let vals = match mux_chunk_5_10(q, vals, bits) {
+        Ok(v) => v,
+        Err(out) => return out,
+    };
+    let vals = match mux_chunk_10_15(q, vals, bits) {
+        Ok(v) => v,
+        Err(out) => return out,
+    };
+    let vals = match mux_chunk_15_20(q, vals, bits) {
+        Ok(v) => v,
+        Err(out) => return out,
+    };
+    let vals = match mux_chunk_20_25(q, vals, bits) {
+        Ok(v) => v,
+        Err(out) => return out,
+    };
+    match mux_chunk_25_30(q, vals, bits) {
+        Ok(_) => unreachable!("selector exceeds MAX_SELECTOR_BITS"),
+        Err(out) => out,
     }
-    levels!(
-        vals;
-        (0, 2, 3), (1, 3, 4), (2, 4, 5), (3, 5, 6), (4, 6, 7), (5, 7, 8), (6, 8, 9), (7, 9, 10),
-        (8, 10, 11), (9, 11, 12), (10, 12, 13), (11, 13, 14), (12, 14, 15), (13, 15, 16), (14, 16, 17),
-        (15, 17, 18), (16, 18, 19), (17, 19, 20), (18, 20, 21), (19, 21, 22), (20, 22, 23), (21, 23, 24),
-        (22, 24, 25), (23, 25, 26), (24, 26, 27), (25, 27, 28), (26, 28, 29), (27, 29, 30), (28, 30, 31),
-        (29, 31, 32),
-    );
 }
 
 /// l(Q(s)) = l(out[0..M]) for the selected Anchor's public map Q, with l derived from chal2.
@@ -362,15 +436,16 @@ fn mux_select<Q: Qs>(q: &Q, vals: Vec<Q::Val<2>>, bits: &[Q::Bit<1>]) -> Q::Val<
 fn add_signature_constraint<Q: Qs>(
     q: &mut Q,
     anchors: &[&uov::PublicKey],
-    idx_bits: &[Q::Bit<1>],
+    idx_bits: &[crate::voleith::qs::Bit<Q, 1>],
     wit_off_s: usize,
-    out: &[Q::Bit<OUTPUT_DEGREE>],
+    out: &[crate::voleith::qs::Bit<Q, OUTPUT_DEGREE>],
     chal2: &[u8],
     dst: &[u8],
 ) {
     let l = Combination::new(chal2, dst);
-    let s: [Q::Val<1>; N] = core::array::from_fn(|i| q.witness_byte(wit_off_s + i));
-    let lps: Vec<Q::Val<2>> = anchors.iter().map(|pk| qs_eval_combined_public_map(q, pk, &s, &l)).collect();
+    let s: [crate::voleith::qs::Val<Q, 1>; N] = core::array::from_fn(|i| q.witness_byte(wit_off_s + i));
+    let lps: Vec<crate::voleith::qs::Val<Q, 2>> =
+        anchors.iter().map(|pk| qs_eval_combined_public_map(q, pk, &s, &l)).collect();
     let lq = mux_select(q, lps, idx_bits);
     let mut lout = q.val_const::<OUTPUT_DEGREE>(Block::ZERO);
     for k in 0..M {

@@ -226,17 +226,22 @@ fn theta_rho_pi_inverse<T: Copy>(b: &[T], add: impl Fn(&T, &T) -> T) -> Vec<T> {
             d.push(acc);
         }
     }
-    for (i, ai) in a.iter_mut().enumerate() {
+    for i in 0..a.len() {
         let (lane, z) = (i / W, i % W);
-        *ai = add(ai, &d[W * (lane % 5) + z]);
+        a[i] = add(&a[i], &d[W * (lane % 5) + z]);
     }
     a
 }
 
 /// One round: degree D in, E = 2D out. Only the first `n_out` bits are computed.
-fn round<Q: Qs, const D: usize, const E: usize>(q: &Q, inp: &[Q::Bit<D>], r: usize, n_out: usize) -> Vec<Q::Bit<E>> {
+fn round<Q: Qs, const D: usize, const E: usize>(
+    q: &Q,
+    inp: &[crate::voleith::qs::Bit<Q, D>],
+    r: usize,
+    n_out: usize,
+) -> Vec<crate::voleith::qs::Bit<Q, E>> {
     let b = theta_rho_pi(inp, |x, y| q.bit_add::<D>(x, y));
-    let mut out: Vec<Q::Bit<E>> = (0..n_out)
+    let mut out: Vec<crate::voleith::qs::Bit<Q, E>> = (0..n_out)
         .map(|i| {
             let (lane, z) = (i / W, i % W);
             let (x, y) = (lane % 5, lane / 5);
@@ -257,9 +262,9 @@ fn round<Q: Qs, const D: usize, const E: usize>(q: &Q, inp: &[Q::Bit<D>], r: usi
 /// Inverse of iota and chi: degree D in, T = 3D out (with E = 2D).
 fn iota_chi_inverse<Q: Qs, const D: usize, const E: usize, const T: usize>(
     q: &Q,
-    inp: &[Q::Bit<D>],
+    inp: &[crate::voleith::qs::Bit<Q, D>],
     r: usize,
-) -> Vec<Q::Bit<T>> {
+) -> Vec<crate::voleith::qs::Bit<Q, T>> {
     let mut a = inp.to_vec();
     let rc = RC[r];
     for z in 0..W {
@@ -271,12 +276,12 @@ fn iota_chi_inverse<Q: Qs, const D: usize, const E: usize, const T: usize>(
     for y in 0..5 {
         for x in 0..5 {
             for z in 0..W {
-                let g = |k: usize| &a[idx((x + k) % 5, y, z)];
                 // a ^ (~b & (c ^ (~d & e)))
-                let de = q.bit_mul::<D, D, E>(&q.bit_add_one::<D>(g(3)), g(4));
-                let cde = q.bit_add::<E>(&q.bit_lift::<D, E>(g(2)), &de);
-                let bcde = q.bit_mul::<D, E, T>(&q.bit_add_one::<D>(g(1)), &cde);
-                out.push(q.bit_add::<T>(&q.bit_lift::<D, T>(g(0)), &bcde));
+                let de =
+                    q.bit_mul::<D, D, E>(&q.bit_add_one::<D>(&a[idx((x + 3) % 5, y, z)]), &a[idx((x + 4) % 5, y, z)]);
+                let cde = q.bit_add::<E>(&q.bit_lift::<D, E>(&a[idx((x + 2) % 5, y, z)]), &de);
+                let bcde = q.bit_mul::<D, E, T>(&q.bit_add_one::<D>(&a[idx((x + 1) % 5, y, z)]), &cde);
+                out.push(q.bit_add::<T>(&q.bit_lift::<D, T>(&a[idx(x, y, z)]), &bcde));
             }
         }
     }
@@ -303,7 +308,7 @@ pub const fn input_map(ranges: &[(usize, usize, usize)]) -> InputMap {
     map
 }
 
-pub fn qs_input<Q: Qs>(q: &Q, public: &State, map: &InputMap) -> Vec<Q::Bit<1>> {
+pub fn qs_input<Q: Qs>(q: &Q, public: &State, map: &InputMap) -> Vec<crate::voleith::qs::Bit<Q, 1>> {
     (0..STATE_BITS)
         .map(|i| match map[i / 8] {
             w if w >= 0 => q.witness_bit(8 * w as usize + i % 8),
@@ -312,11 +317,15 @@ pub fn qs_input<Q: Qs>(q: &Q, public: &State, map: &InputMap) -> Vec<Q::Bit<1>> 
         .collect()
 }
 
-fn load_state<Q: Qs>(q: &Q, bit_off: usize) -> Vec<Q::Bit<1>> {
+fn load_state<Q: Qs>(q: &Q, bit_off: usize) -> Vec<crate::voleith::qs::Bit<Q, 1>> {
     (0..STATE_BITS).map(|i| q.witness_bit(bit_off + i)).collect()
 }
 
-fn meet<Q: Qs, const F: usize>(q: &mut Q, fwd: &[Q::Bit<F>], bwd: &[Q::Bit<27>]) {
+fn meet<Q: Qs, const F: usize>(
+    q: &mut Q,
+    fwd: &[crate::voleith::qs::Bit<Q, F>],
+    bwd: &[crate::voleith::qs::Bit<Q, 27>],
+) {
     let lin = theta_rho_pi(fwd, |x, y| q.bit_add::<F>(x, y));
     for (l, b) in lin.iter().zip(bwd) {
         let s = q.bit_add::<27>(&q.bit_lift::<F, 27>(l), b);
@@ -326,7 +335,7 @@ fn meet<Q: Qs, const F: usize>(q: &mut Q, fwd: &[Q::Bit<F>], bwd: &[Q::Bit<27>])
 }
 
 /// Three backward rounds ending before `end`, without the earliest round's linear layer.
-fn backward3<Q: Qs>(q: &Q, next: &[Q::Bit<1>], end: usize) -> Vec<Q::Bit<27>> {
+fn backward3<Q: Qs>(q: &Q, next: &[crate::voleith::qs::Bit<Q, 1>], end: usize) -> Vec<crate::voleith::qs::Bit<Q, 27>> {
     let b1 = iota_chi_inverse::<Q, 1, 2, 3>(q, next, end - 1);
     let b1 = theta_rho_pi_inverse(&b1, |x, y| q.bit_add::<3>(x, y));
     let b2 = iota_chi_inverse::<Q, 3, 6, 9>(q, &b1, end - 2);
@@ -336,7 +345,12 @@ fn backward3<Q: Qs>(q: &Q, next: &[Q::Bit<1>], end: usize) -> Vec<Q::Bit<27>> {
 
 /// Evaluate Keccak-p[800, 12] on committed `state`, with the committed intermediate state `s7` at
 /// witness byte `wit_off`. Returns the first `n_out` output bits.
-pub fn qs_keccak<Q: Qs>(q: &mut Q, state: &[Q::Bit<1>], wit_off: usize, n_out: usize) -> Vec<Q::Bit<OUTPUT_DEGREE>> {
+pub fn qs_keccak<Q: Qs>(
+    q: &mut Q,
+    state: &[crate::voleith::qs::Bit<Q, 1>],
+    wit_off: usize,
+    n_out: usize,
+) -> Vec<crate::voleith::qs::Bit<Q, OUTPUT_DEGREE>> {
     // Segment 0: 4 forward (degree 16), 3 backward (degree 27).
     let s7 = load_state(q, 8 * wit_off);
     {
@@ -356,8 +370,12 @@ pub fn qs_keccak<Q: Qs>(q: &mut Q, state: &[Q::Bit<1>], wit_off: usize, n_out: u
 }
 
 /// Byte k of a committed state, embedded in GF(2^128).
-pub fn qs_byte<Q: Qs, const D: usize>(q: &Q, state: &[Q::Bit<D>], k: usize) -> Q::Val<D> {
-    let bits: [Q::Bit<D>; 8] = core::array::from_fn(|j| state[8 * k + j]);
+pub fn qs_byte<Q: Qs, const D: usize>(
+    q: &Q,
+    state: &[crate::voleith::qs::Bit<Q, D>],
+    k: usize,
+) -> crate::voleith::qs::Val<Q, D> {
+    let bits: [crate::voleith::qs::Bit<Q, D>; 8] = core::array::from_fn(|j| state[8 * k + j]);
     q.combine8::<D>(&bits)
 }
 

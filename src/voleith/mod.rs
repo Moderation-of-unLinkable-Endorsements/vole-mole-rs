@@ -645,12 +645,16 @@ mod tests {
                     q.add_bit_constraint(&b);
                 }
                 // Degree-32 AND of the first 32 witness bits equals self.0.
-                let l1: [Q::Bit<1>; 32] = core::array::from_fn(|i| q.witness_bit(i));
-                let l2: [Q::Bit<2>; 16] = core::array::from_fn(|i| q.bit_mul(&l1[2 * i], &l1[2 * i + 1]));
-                let l4: [Q::Bit<4>; 8] = core::array::from_fn(|i| q.bit_mul(&l2[2 * i], &l2[2 * i + 1]));
-                let l8: [Q::Bit<8>; 4] = core::array::from_fn(|i| q.bit_mul(&l4[2 * i], &l4[2 * i + 1]));
-                let l16: [Q::Bit<16>; 2] = core::array::from_fn(|i| q.bit_mul(&l8[2 * i], &l8[2 * i + 1]));
-                let l32: Q::Bit<32> = q.bit_mul(&l16[0], &l16[1]);
+                let l1: [crate::voleith::qs::Bit<Q, 1>; 32] = core::array::from_fn(|i| q.witness_bit(i));
+                let l2: [crate::voleith::qs::Bit<Q, 2>; 16] =
+                    core::array::from_fn(|i| q.bit_mul(&l1[2 * i], &l1[2 * i + 1]));
+                let l4: [crate::voleith::qs::Bit<Q, 4>; 8] =
+                    core::array::from_fn(|i| q.bit_mul(&l2[2 * i], &l2[2 * i + 1]));
+                let l8: [crate::voleith::qs::Bit<Q, 8>; 4] =
+                    core::array::from_fn(|i| q.bit_mul(&l4[2 * i], &l4[2 * i + 1]));
+                let l16: [crate::voleith::qs::Bit<Q, 16>; 2] =
+                    core::array::from_fn(|i| q.bit_mul(&l8[2 * i], &l8[2 * i + 1]));
+                let l32: crate::voleith::qs::Bit<Q, 32> = q.bit_mul(&l16[0], &l16[1]);
                 let err = q.bit_add(&l32, &q.bit_const::<32>(self.0));
                 q.add_constraint::<32>(&q.bit_to_val(&err));
             }
