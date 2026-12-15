@@ -75,7 +75,7 @@
 //! let challenge_digest = [1; ihat::CHALLENGE_DIGEST_BYTES];
 //! // Client: Request first redemption (show_index = 0) of up to max_shows = 2.
 //! let request0 = endorsement.redeem_request(&config, &challenge_digest, 0, &mut rng).unwrap();
-//! // Moderator: Accept a valid endorsement redemption and record its nullifier.
+//! // Moderator: Accept a valid redemption and record its nullifier.
 //! let nf0 = ihat::finalize_redeem(&config, &request0, &challenge_digest).expect("valid request");
 //! assert!(redeemed.insert(nf0));
 //!
@@ -384,7 +384,7 @@ impl<'a> AnchorSet<'a> {
     }
 }
 
-/// Parameters agreed upon out of band by the Client and Moderator for endorsement redemption.
+/// Parameters agreed upon out of band by the Client and Moderator for redemption.
 ///
 /// # Privacy Considerations
 ///

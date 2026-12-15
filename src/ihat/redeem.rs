@@ -234,7 +234,7 @@ impl Endorsement {
 }
 
 /// Verify a redemption request for `config` and the digest of the challenge that triggered
-/// redemption. Returns the nullifier of the endorsement redemption.
+/// redemption. Returns the nullifier of the redemption.
 ///
 /// `config.anchors()` must contain the same keys in the exact same order as the [`AnchorSet`] used
 /// by the Client in [`Endorsement::redeem_request`].
@@ -243,12 +243,12 @@ impl Endorsement {
 /// verify (including if `config` doesn't match, e.g., anchors in a different order, or
 /// `challenge_digest` doesn't match).
 ///
-/// It's the caller's responsibility to record the nullifier of every endorsement redemption it
-/// accepts for `config.ctx_iss()` and `config.ctx_red()`, and to reject a request whose nullifier
-/// it has already recorded. The record must cover every Anchor Set the caller accepts for these
-/// contexts, since an endorsement is valid under any Anchor Set that contains its Anchor. Records
-/// must be kept for as long as endorsements for these contexts are accepted (so contexts that
-/// expire, e.g., an issuance epoch, bound the storage required).
+/// It's the caller's responsibility to record the nullifier of every redemption it accepts for
+/// `config.ctx_iss()` and `config.ctx_red()`, and to reject a request whose nullifier it has
+/// already recorded. The record must cover every Anchor Set the caller accepts for these contexts,
+/// since an endorsement is valid under any Anchor Set that contains its Anchor. Records must be
+/// kept for as long as endorsements for these contexts are accepted (so contexts that expire, e.g.,
+/// an issuance epoch, bound the storage required).
 pub fn finalize_redeem(
     config: &RedeemConfig,
     request: &[u8],

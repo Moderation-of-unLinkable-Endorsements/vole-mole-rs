@@ -17,7 +17,7 @@
 //!
 //! - [`ihat`]: [VOLE-IHAT], an issuer-hiding anonymous token. Like a blind signature, except that
 //!   redemption also hides the issuer (the Anchor) among an Anchor Set. Used to instantiate the
-//!   MOLE Edorsement.
+//!   MOLE Endorsement.
 //!
 //! - [`act`]: [VOLE-ACT], an anonymous credit token issued to the Client by a Moderator. The
 //!   credential carries a balance across spends, which the Moderator updates without learning it.
