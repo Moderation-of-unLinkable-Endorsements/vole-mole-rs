@@ -16,7 +16,7 @@
 //! protocol.
 
 /// Define `ISSUE_KEY_BYTES`, `VERIFY_KEY_BYTES`, `IssueKey` and `VerifyKey` for a protocol whose
-/// key holder is called `$holder` (e.g. "Anchor").
+/// key holder is called `$holder`, including its article (e.g. "An Anchor").
 macro_rules! define_keypair {
     ($holder:literal) => {
         /// Length of an encoded issuance key.
@@ -24,7 +24,7 @@ macro_rules! define_keypair {
         /// Length of an encoded verification key.
         pub const VERIFY_KEY_BYTES: usize = $crate::uov::PUBLIC_KEY_BYTES;
 
-        #[doc = concat!("An ", $holder, "'s secret issuance key, alongside its verification key.")]
+        #[doc = concat!($holder, "'s secret issuance key, alongside its verification key.")]
         ///
         /// The encoded issuance key is [`ISSUE_KEY_BYTES`] bytes, which must be uniformly random,
         /// from a cryptographically secure random number generator. Store them securely. Before the
@@ -74,7 +74,7 @@ macro_rules! define_keypair {
             }
         }
 
-        #[doc = concat!("An ", $holder, "'s verification key. This is the UOV public key.")]
+        #[doc = concat!($holder, "'s verification key. This is the UOV public key.")]
         ///
         /// The encoded verification key is [`VERIFY_KEY_BYTES`] (46,591) bytes. Before it can be
         /// used, it must be expanded with [`VerifyKey::new`], which is relatively expensive, so

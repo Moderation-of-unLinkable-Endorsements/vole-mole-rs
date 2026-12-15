@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Token redemption, with the nullifier derived from the redemption context and show index.
+//! Endorsement redemption, with the nullifier derived from the redemption context and show index.
 
 use super::*;
 
@@ -128,7 +128,7 @@ impl Relation for RedeemRelation<'_> {
     }
 }
 
-/// Encode the redemption witness for the token issued by Anchor `i` of an Anchor Set of
+/// Encode the redemption witness for the endorsement issued by Anchor `i` of an Anchor Set of
 /// `num_anchors` Anchors.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn encode_redeem_witness(
@@ -169,18 +169,18 @@ pub const fn redeem_request_bytes(num_anchors: usize) -> usize {
 
 const _: () = assert!(redeem_proof_bytes(64) == 12474);
 
-impl Token {
+impl Endorsement {
     /// Generate a redemption request for `config` and `show_index`. `challenge_digest` binds the
     /// challenge that triggered redemption to the proof; the Moderator must verify with the same
     /// `config` (whose [`AnchorSet`] must contain the same keys in the exact same order) and
-    /// `challenge_digest`. The token isn't consumed, so it can be redeemed again with another show
-    /// index (up to `config.max_shows()`) or in other redemption contexts.
+    /// `challenge_digest`. The endorsement isn't consumed, so it can be redeemed again with another
+    /// show index (up to `config.max_shows()`) or in other redemption contexts.
     ///
     /// See [`RedeemConfig`] for privacy considerations when a Moderator can vary `anchors` or
     /// `max_shows`.
     ///
     /// Returns [`Error::ShowIndexOutOfRange`] if `show_index >= config.max_shows()`, and
-    /// [`Error::InvalidToken`] if no Anchor in `config.anchors()` issued the token for
+    /// [`Error::InvalidEndorsement`] if no Anchor in `config.anchors()` issued the endorsement for
     /// `config.ctx_iss()`.
     pub fn redeem_request(
         &self,
@@ -234,21 +234,21 @@ impl Token {
 }
 
 /// Verify a redemption request for `config` and the digest of the challenge that triggered
-/// redemption. Returns the nullifier of the redeemed token.
+/// redemption. Returns the nullifier of the endorsement redemption.
 ///
 /// `config.anchors()` must contain the same keys in the exact same order as the [`AnchorSet`] used
-/// by the Client in [`Token::redeem_request`].
+/// by the Client in [`Endorsement::redeem_request`].
 ///
 /// Returns [`Error::InvalidRequest`] if the request has the wrong length or its proof doesn't
 /// verify (including if `config` doesn't match, e.g., anchors in a different order, or
 /// `challenge_digest` doesn't match).
 ///
-/// It's the caller's responsibility to record the nullifier of every token it accepts for
-/// `config.ctx_iss()` and `config.ctx_red()`, and to reject a request whose nullifier it has
-/// already recorded. The record must cover every Anchor Set the caller accepts for these contexts,
-/// since a token is valid under any Anchor Set that contains its Anchor. Records must be kept for
-/// as long as tokens for these contexts are accepted (so contexts that expire, e.g., an issuance
-/// epoch, bound the storage required).
+/// It's the caller's responsibility to record the nullifier of every endorsement redemption it
+/// accepts for `config.ctx_iss()` and `config.ctx_red()`, and to reject a request whose nullifier
+/// it has already recorded. The record must cover every Anchor Set the caller accepts for these
+/// contexts, since an endorsement is valid under any Anchor Set that contains its Anchor. Records
+/// must be kept for as long as endorsements for these contexts are accepted (so contexts that
+/// expire, e.g., an issuance epoch, bound the storage required).
 pub fn finalize_redeem(
     config: &RedeemConfig,
     request: &[u8],

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Token issuance.
+//! Endorsement issuance.
 
 use super::*;
 
@@ -65,15 +65,15 @@ pub(super) const ISSUE_PROOF_BYTES: usize = voleith::proof_bytes::<IssueRelation
 pub const ISSUE_REQUEST_BYTES: usize = M + ISSUE_PROOF_BYTES;
 const _: () = assert!(ISSUE_PROOF_BYTES == 6864);
 
-/// Generate an issue request for the issuance context. Returns the Client's pending token and the
-/// request to send to the Anchor.
-pub fn issue_request(ctx_iss: &Context, rng: &mut (impl CryptoRng + ?Sized)) -> (PendingToken, Vec<u8>) {
+/// Generate an issue request for the issuance context. Returns the Client's pending endorsement and
+/// the request to send to the Anchor.
+pub fn issue_request(ctx_iss: &Context, rng: &mut (impl CryptoRng + ?Sized)) -> (PendingEndorsement, Vec<u8>) {
     let mut seed = [0u8; SEED_BYTES];
     rng.fill_bytes(&mut seed);
     issue_request_with_seed(ctx_iss, &seed)
 }
 
-pub(super) fn issue_request_with_seed(ctx_iss: &Context, seed: &Seed) -> (PendingToken, Vec<u8>) {
+pub(super) fn issue_request_with_seed(ctx_iss: &Context, seed: &Seed) -> (PendingEndorsement, Vec<u8>) {
     let mut x = xof(&ISSUE_SEED_DST, seed);
     let mut nf_key = [0u8; NF_KEY_BYTES];
     let mut r = [0u8; R_BYTES];
@@ -88,7 +88,7 @@ pub(super) fn issue_request_with_seed(ctx_iss: &Context, seed: &Seed) -> (Pendin
     let mut req = Vec::with_capacity(ISSUE_REQUEST_BYTES);
     req.extend_from_slice(&t);
     req.extend_from_slice(&proof);
-    (PendingToken { nf_key, r, t }, req)
+    (PendingEndorsement { nf_key, r, t }, req)
 }
 
 /// Respond to an issue request for the issuance context with the Anchor's issuance key.
@@ -106,19 +106,19 @@ pub fn issue_response(sk: &IssueKey, request: &[u8], ctx_iss: &Context) -> Resul
     sk.derive_preimage(&t).map_err(|_| Error::SigningFailed)
 }
 
-impl PendingToken {
+impl PendingEndorsement {
     /// Finalize issuance with the issuing Anchor's verification key.
     ///
     /// Returns [`Error::InvalidResponse`] if `response` has the wrong length or isn't a valid
-    /// signature of the Client's commitment under `vk`. The pending token is left intact so the
-    /// caller can retry with a valid response.
-    pub fn finalize_issue(&self, vk: &VerifyKey, response: &[u8]) -> Result<Token, Error> {
+    /// signature of the Client's commitment under `vk`. The pending endorsement is left intact so
+    /// the caller can retry with a valid response.
+    pub fn finalize_issue(&self, vk: &VerifyKey, response: &[u8]) -> Result<Endorsement, Error> {
         let Ok(s): Result<Preimage, _> = response.try_into() else {
             return Err(Error::InvalidResponse);
         };
         if vk.uov().eval(&s) != self.t {
             return Err(Error::InvalidResponse);
         }
-        Ok(Token { nf_key: self.nf_key, r: self.r, s })
+        Ok(Endorsement { nf_key: self.nf_key, r: self.r, s })
     }
 }
