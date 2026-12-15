@@ -67,7 +67,7 @@ use crate::voleith::qs::Qs;
 use crate::voleith::{self, Binding, Dst, PROVE_SEED_BYTES, PendingProof, ProveSeed, Relation, make_dst};
 use rand_core::CryptoRng;
 
-crate::keypair::define_keypair!("Issuer");
+crate::keypair::define_keypair!("An Issuer");
 
 pub const VERSION: u8 = 0;
 pub const ISSUE_REQUEST_BYTES: usize = M;

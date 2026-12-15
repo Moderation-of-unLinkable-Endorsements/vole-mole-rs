@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Issuance of tokens with an initial credit assigned by the Issuer.
+//! Issuance of credentials with an initial credit assigned by the Moderator.
 
 use super::*;
 
@@ -65,17 +65,17 @@ pub(super) const ISSUE_PROOF_BYTES: usize = voleith::proof_bytes::<IssueRelation
 pub const ISSUE_REQUEST_BYTES: usize = COMMITMENT_BYTES + ISSUE_PROOF_BYTES;
 const _: () = assert!(ISSUE_PROOF_BYTES == 7000);
 
-/// Generate an issue request for the credential context. Returns the Client's pending token and the
-/// request to send to the Issuer.
+/// Generate an issue request for the credential context. Returns the Client's pending credential
+/// and the request to send to the Moderator.
 ///
-/// The Issuer assigns the token's initial balance in its response.
-pub fn issue_request(ctx_cred: &Context, rng: &mut (impl CryptoRng + ?Sized)) -> (PendingToken, Vec<u8>) {
+/// The Moderator assigns the credential's initial balance in its response.
+pub fn issue_request(ctx_cred: &Context, rng: &mut (impl CryptoRng + ?Sized)) -> (PendingCredential, Vec<u8>) {
     let mut seed = [0u8; SEED_BYTES];
     rng.fill_bytes(&mut seed);
     issue_request_with_seed(ctx_cred, &seed)
 }
 
-pub(super) fn issue_request_with_seed(ctx_cred: &Context, seed: &Seed) -> (PendingToken, Vec<u8>) {
+pub(super) fn issue_request_with_seed(ctx_cred: &Context, seed: &Seed) -> (PendingCredential, Vec<u8>) {
     let (nf, r, rho) = expand_seed(&ISSUE_SEED_DST, seed);
     let c = commit(&nf, ctx_cred, 0, &r);
     let w = encode_issue_witness(&nf, ctx_cred, &r);
@@ -83,11 +83,11 @@ pub(super) fn issue_request_with_seed(ctx_cred: &Context, seed: &Seed) -> (Pendi
     let mut req = Vec::with_capacity(ISSUE_REQUEST_BYTES);
     req.extend_from_slice(&c);
     req.extend_from_slice(&proof);
-    (PendingToken { nf, r, c }, req)
+    (PendingCredential { nf, r, c }, req)
 }
 
-/// Respond to an issue request for the credential context with the Issuer's issuance key, assigning
-/// the token an initial balance of `initial_credits`.
+/// Respond to an issue request for the credential context with the Moderator's issuance key,
+/// assigning the credential an initial balance of `initial_credits`.
 ///
 /// Returns [`Error::InvalidRequest`] if the request has the wrong length or its proof doesn't
 /// verify for `ctx_cred`, and [`Error::SigningFailed`] if signature derivation fails.
@@ -111,14 +111,14 @@ pub fn issue_response(
     Ok(response)
 }
 
-impl PendingToken {
-    /// Finalize issuance with the Issuer's verification key. The token's [`balance`](Token::balance) is
-    /// the initial number of credits assigned by the Issuer.
+impl PendingCredential {
+    /// Finalize issuance with the Moderator's verification key. The credential's
+    /// [`balance`](Credential::balance) is the initial number of credits assigned by the Moderator.
     ///
     /// Returns [`Error::InvalidResponse`] if `response` has the wrong length or isn't a valid
-    /// signature of the Client's commitment and the initial credits under `vk`. The pending token is
-    /// left intact so the caller can retry with a valid response.
-    pub fn finalize_issue(&self, vk: &VerifyKey, response: &[u8]) -> Result<Token, Error> {
+    /// signature of the Client's commitment and the initial credits under `vk`. The pending
+    /// credential is left intact so the caller can retry with a valid response.
+    pub fn finalize_issue(&self, vk: &VerifyKey, response: &[u8]) -> Result<Credential, Error> {
         if response.len() != ISSUE_RESPONSE_BYTES {
             return Err(Error::InvalidResponse);
         }
@@ -127,6 +127,6 @@ impl PendingToken {
         if vk.uov().eval(&s) != tag(&self.c, initial_credits) {
             return Err(Error::InvalidResponse);
         }
-        Ok(Token { nf: self.nf, t: 0, r: self.r, x: initial_credits, s })
+        Ok(Credential { nf: self.nf, t: 0, r: self.r, x: initial_credits, s })
     }
 }

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Spending credit from a token, and issuance of the token for the change.
+//! Spending credit from a credential, and issuance of the updated credential.
 
 use subtle::ConstantTimeEq;
 
@@ -205,25 +205,27 @@ const REQ_OFF_D: usize = NF_BYTES;
 const REQ_OFF_C_NEXT: usize = REQ_OFF_D + CREDIT_BYTES;
 const REQ_OFF_PROOF: usize = REQ_OFF_C_NEXT + COMMITMENT_BYTES;
 
-impl Token {
-    /// Generate a request to spend `d` of the token's credits, where the token was issued by the
-    /// Issuer with verification key `vk` for the credential context. `challenge_digest` binds the
-    /// challenge that triggered the spend to the proof; [`spend_response`] must be called with
-    /// the same digest. Returns the pending spend and the request to send to the Issuer.
+impl Credential {
+    /// Generate a request to spend `d` of the credential's credits, where the credential was issued
+    /// by the Moderator with verification key `vk` for the credential context. `challenge_digest`
+    /// binds the challenge that triggered the spend to the proof; [`verify_spend`] must be called
+    /// with the same digest. Returns the pending spend and the request to send to the Moderator.
     ///
-    /// The request reveals the token's nullifier, so once a request has been sent the token must
-    /// not be used for another spend request; doing so links the requests and will be rejected
-    /// by the Issuer as a double spend. Keep the token only as long as needed to retry sending
-    /// the same request.
+    /// The request reveals the credential's nullifier, so once a request has been sent the
+    /// credential must not be used for another spend request; doing so links the requests and will
+    /// be rejected by the Moderator as a double spend. Keep the credential only as long as needed
+    /// to retry sending the same request.
     ///
     /// Note that `d == 0` is permitted by the spend circuit (a zero-credit spend refreshes the
-    /// token and folds any pending refund into its credit balance); Issuers that do not wish to
-    /// allow zero-credit spends must reject `d == 0`.
+    /// credential and folds any pending refund into its credit balance); Moderators that do not
+    /// wish to allow zero-credit spends must reject `d == 0`.
     ///
     /// Returns:
-    /// - [`Error::WrongIssuer`] if the token wasn't issued by `vk` for `ctx_cred`,
-    /// - [`Error::InsufficientBalance`] if `d` exceeds `credit() + refund()`,
-    /// - [`Error::ChangeOverflow`] if `credit() + refund() - d` exceeds [`Credits::MAX`].
+    /// - [`Error::WrongModerator`] if the credential wasn't issued by `vk` for `ctx_cred`,
+    /// - [`Error::InsufficientBalance`] if `d` exceeds the credential's balance (including any
+    ///   refund),
+    /// - [`Error::ChangeOverflow`] if the change left over after applying the spend and refund
+    ///   exceeds [`Credits::MAX`].
     pub fn spend_request(
         &self,
         vk: &VerifyKey,
@@ -246,7 +248,7 @@ impl Token {
         seed: &Seed,
     ) -> Result<(PendingSpend, Vec<u8>), Error> {
         if !bool::from(vk.uov().eval(&self.s).ct_eq(&tag(&commit(&self.nf, ctx_cred, self.t, &self.r), self.x))) {
-            return Err(Error::WrongIssuer);
+            return Err(Error::WrongModerator);
         }
         let (lo, carry) = self.t.overflowing_add(self.x);
         let (t_next, borrow) = lo.overflowing_sub(d);
@@ -279,10 +281,10 @@ impl Token {
     }
 }
 
-/// Verify a spend request with the Issuer's verification key: check the spend proof for the
-/// given key, credential context, and challenge digest. On success, returns the
-/// [`PendingRefund`] holding the nullifier of the spent token, the number of credits spent, and
-/// the state needed to respond with [`PendingRefund::issue_refund`].
+/// Verify a spend request with the Moderator's verification key: check the spend proof for the
+/// given key, credential context, and challenge digest. On success, returns the [`PendingRefund`]
+/// holding the nullifier of the spent credential, the number of credits spent, and the state needed
+/// to respond with [`PendingRefund::issue_refund`].
 ///
 /// Returns [`Error::InvalidRequest`] if the request has the wrong length or its proof doesn't
 /// verify (including if `ctx_cred` or `challenge_digest` doesn't match).
@@ -291,10 +293,10 @@ impl Token {
 /// `d == expected_price` as required by the application.
 ///
 /// It's the caller's responsibility to check that the number of credits spent is what it expects,
-/// to record the nullifier of every token spent under this key and credential context, and to reject
-/// a request whose nullifier it has already recorded. Records must be kept for as long as tokens
-/// for this key and credential context are accepted. The nullifier may be recorded once this
-/// function succeeds, before calling [`PendingRefund::issue_refund`].
+/// to record the nullifier of every credential spent under this key and credential context, and to
+/// reject a request whose nullifier it has already recorded. Records must be kept for as long as
+/// credentials for this key and credential context are accepted. The nullifier may be recorded once
+/// this function succeeds, before calling [`PendingRefund::issue_refund`].
 pub fn verify_spend(
     vk: &VerifyKey,
     request: &[u8],
@@ -316,18 +318,18 @@ pub fn verify_spend(
 }
 
 impl PendingRefund {
-    /// Respond to the verified spend request with the Issuer's issuance key: sign the updated state
-    /// with the given refund. Returns the response to send to the Client.
+    /// Respond to the verified spend request with the Moderator's issuance key: sign the updated
+    /// state with the given refund. Returns the response to send to the Client.
     ///
     /// Issue at most one refund per spend: once a response has been sent, don't call this method
     /// again, as the Client could then choose between responses with different refunds.
     ///
-    /// Returns [`Error::WrongIssuer`] if `sk` doesn't correspond to the verification key used by
+    /// Returns [`Error::WrongModerator`] if `sk` doesn't correspond to the verification key used by
     /// [`verify_spend`] (for example after a key rotation), and [`Error::SigningFailed`] if signature
     /// derivation fails.
     pub fn issue_refund(&self, sk: &IssueKey, refund: Credits) -> Result<SpendResponse, Error> {
         if *sk.verify_key().uov().digest() != self.vk_digest {
-            return Err(Error::WrongIssuer);
+            return Err(Error::WrongModerator);
         }
         let s = sk.derive_preimage(&tag(&self.c_next, refund)).map_err(|_| Error::SigningFailed)?;
         let mut response = [0u8; SPEND_RESPONSE_BYTES];
@@ -338,12 +340,12 @@ impl PendingRefund {
 }
 
 impl PendingSpend {
-    /// Finalize the spend with the Issuer's verification key.
+    /// Finalize the spend with the Moderator's verification key.
     ///
     /// Returns [`Error::InvalidResponse`] if `response` has the wrong length or isn't a valid
     /// signature of the updated state and the refund under `vk`. The pending spend is left intact
     /// so the caller can retry with a valid response.
-    pub fn finalize_spend(&self, vk: &VerifyKey, response: &[u8]) -> Result<Token, Error> {
+    pub fn finalize_spend(&self, vk: &VerifyKey, response: &[u8]) -> Result<Credential, Error> {
         if response.len() != SPEND_RESPONSE_BYTES {
             return Err(Error::InvalidResponse);
         }
@@ -352,6 +354,6 @@ impl PendingSpend {
         if vk.uov().eval(&s) != tag(&self.c, x) {
             return Err(Error::InvalidResponse);
         }
-        Ok(Token { nf: self.nf, t: self.t, r: self.r, x, s })
+        Ok(Credential { nf: self.nf, t: self.t, r: self.r, x, s })
     }
 }

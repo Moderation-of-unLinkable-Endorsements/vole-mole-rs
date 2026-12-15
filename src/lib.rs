@@ -16,10 +16,15 @@
 //! (VOLEitH) proof system of [FAEST].
 //!
 //! - [`ihat`]: [VOLE-IHAT], an issuer-hiding anonymous token. Like a blind signature, except that
-//!   redemption also hides the issuer among an anonymity set.
-//! - [`act`]: [VOLE-ACT], an anonymous credit token. The token carries a balance across spends,
-//!   which the issuer updates without learning it.
-//! - [`blind_sign`]: The [PoMFRIT] blind signature.
+//!   redemption also hides the issuer (the Anchor) among an Anchor Set. Used to instantiate the
+//!   MOLE Edorsement.
+//!
+//! - [`act`]: [VOLE-ACT], an anonymous credit token issued to the Client by a Moderator. The
+//!   credential carries a balance across spends, which the Moderator updates without learning it.
+//!   Used to instantiate the MOLE Moderator Credential.
+//!
+//! - [`blind_sign`]: The [PoMFRIT] blind signature, a building block for Privacy Pass or a simple
+//!   MOLE Moderator Credential.
 //!
 //! [UOV]: https://csrc.nist.gov/csrc/media/Projects/pqc-dig-sig/documents/UOV_Specification_R3.pdf
 //! [FAEST]: https://faest.info

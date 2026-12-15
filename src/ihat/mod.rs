@@ -14,23 +14,24 @@
 
 //! VOLE-IHAT: An Issuer-Hiding Anonymous Token (IHAT) from VOLE-in-the-Head and UOV.
 //!
-//! A Client obtains a token from an Anchor (the issuer), then redeems it with a Moderator (the
-//! verifier). Redemption proves that one of the Anchors in an [`AnchorSet`] issued the token,
-//! without revealing which one, and without linking the redemption to issuance.
+//! An IHAT is an anonymous credential that we call an endorsement. A Client obtains an endorsement
+//! from an Anchor (the issuer), then redeems it with a Moderator (the verifier). Redemption proves
+//! that one of the Anchors in an [`AnchorSet`] issued the endorsement, without revealing which one,
+//! and without linking the redemption to issuance.
 //!
-//! Tokens are bound to an issuance context `ctx_iss` at issuance, for example to limit the epoch in
-//! which they were issued. The redemption context `ctx_red` is chosen at redemption, for example to
-//! identify the Moderator. A token can be redeemed in any number of redemption contexts, and up to
-//! `max_shows` times within each redemption context using a `show_index` in `0..max_shows`. Each
-//! redemption yields a nullifier, which is the same for every redemption of a token with the same
-//! issuance context, redemption context, and show index, and unlinkable across different redemption
-//! contexts or show indices.
+//! Endorsements are bound to an issuance context `ctx_iss` at issuance, for example to limit the
+//! epoch in which they were issued. The redemption context `ctx_red` is chosen at redemption, for
+//! example to identify the Moderator. An endorsement can be redeemed in any number of redemption
+//! contexts, and up to `max_shows` times within each redemption context using a `show_index` in
+//! `0..max_shows`. Each redemption yields a nullifier, which is the same for every redemption of an
+//! endorsement with the same issuance context, redemption context, and show index, and unlinkable
+//! across different redemption contexts or show indices.
 //!
 //! # Privacy Considerations
 //!
 //! If a malicious Moderator can choose the [`AnchorSet`] or `max_shows` adaptively per Client, it
 //! can probe private Client state: shrinking or varying the Anchor Set leaks which Anchor issued
-//! the token, and varying `max_shows` leaks how many shows the Client has already used in
+//! the endorsement, and varying `max_shows` leaks how many shows the Client has already used in
 //! `ctx_red` (by observing whether the Client refuses to redeem). Higher-level protocols must
 //! ensure that Clients and Moderators agree on a consistent [`RedeemConfig`] (`anchors`,
 //! `ctx_iss`, `ctx_red`, and `max_shows`) across Clients rather than allowing per-Client probing.
@@ -50,8 +51,9 @@
 //!
 //! // Setup: Each Anchor generates a key pair and publishes its verification key.
 //! let anchor_sks: Vec<ihat::IssueKey> = (0..3).map(|_| ihat::IssueKey::generate(&mut rng)).collect();
-//! // Clients and Moderators expand the published verification keys. Moderators accept tokens from an
-//! // Anchor Set, and remember the nullifier of every token they accept.
+//! // Clients and Moderators expand the published verification keys. Moderators accept
+//! // redemptions from an Anchor Set, and remember the nullifier of every redemption
+//! // they accept.
 //! let anchor_vks: Vec<ihat::VerifyKey> =
 //!     anchor_sks.iter().map(|sk| ihat::VerifyKey::new(sk.verify_key().as_bytes())).collect();
 //! let anchors = ihat::AnchorSet::new(&anchor_vks).unwrap();
@@ -60,25 +62,25 @@
 //!
 //! // Issue.
 //! //
-//! // Client: Request a token from Anchor 1.
-//! let (pending, request) = ihat::issue_request(&ctx_iss, &mut rng);
+//! // Client: Request an endorsement from Anchor 1.
+//! let (pending_endorsement, request) = ihat::issue_request(&ctx_iss, &mut rng);
 //! // Anchor: Respond to a valid request.
 //! let response = ihat::issue_response(&anchor_sks[1], &request, &ctx_iss).expect("valid request");
-//! // Client: Finalize the token.
-//! let token = pending.finalize_issue(&anchor_vks[1], &response).unwrap();
+//! // Client: Finalize the endorsement.
+//! let endorsement = pending_endorsement.finalize_issue(&anchor_vks[1], &response).unwrap();
 //!
 //! // Redeem.
 //! //
 //! // Client and Moderator agree on the digest of the challenge that triggered redemption.
 //! let challenge_digest = [1; ihat::CHALLENGE_DIGEST_BYTES];
 //! // Client: Request first redemption (show_index = 0) of up to max_shows = 2.
-//! let request0 = token.redeem_request(&config, &challenge_digest, 0, &mut rng).unwrap();
-//! // Moderator: Accept a valid token and record its nullifier.
+//! let request0 = endorsement.redeem_request(&config, &challenge_digest, 0, &mut rng).unwrap();
+//! // Moderator: Accept a valid endorsement redemption and record its nullifier.
 //! let nf0 = ihat::finalize_redeem(&config, &request0, &challenge_digest).expect("valid request");
 //! assert!(redeemed.insert(nf0));
 //!
 //! // Client: Request second redemption (show_index = 1) in the same context.
-//! let request1 = token.redeem_request(&config, &challenge_digest, 1, &mut rng).unwrap();
+//! let request1 = endorsement.redeem_request(&config, &challenge_digest, 1, &mut rng).unwrap();
 //! let nf1 = ihat::finalize_redeem(&config, &request1, &challenge_digest).expect("valid request");
 //! assert!(redeemed.insert(nf1));
 //!
@@ -112,7 +114,7 @@ use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
 /// format, and so requires a new [`VERSION`].
 type VoleithParams = voleith::Em128f;
 
-crate::keypair::define_keypair!("Anchor");
+crate::keypair::define_keypair!("An Anchor");
 
 pub const VERSION: u8 = 1;
 pub type ShowCount = u16;
@@ -133,10 +135,10 @@ type Seed = [u8; SEED_BYTES];
 /// Length of an issue response.
 pub const ISSUE_RESPONSE_BYTES: usize = N;
 pub type IssueResponse = [u8; ISSUE_RESPONSE_BYTES];
-/// Length of a serialized [`Token`].
-pub const TOKEN_BYTES: usize = NF_KEY_BYTES + R_BYTES + N;
-/// Length of a serialized [`PendingToken`].
-pub const PENDING_TOKEN_BYTES: usize = NF_KEY_BYTES + R_BYTES;
+/// Length of a serialized [`Endorsement`].
+pub const ENDORSEMENT_BYTES: usize = NF_KEY_BYTES + R_BYTES + N;
+/// Length of a serialized [`PendingEndorsement`].
+pub const PENDING_ENDORSEMENT_BYTES: usize = NF_KEY_BYTES + R_BYTES;
 type Commitment = uov::Target;
 type Opening = [u8; R_BYTES];
 type NfKey = [u8; NF_KEY_BYTES];
@@ -153,7 +155,7 @@ const REDEEM_SEED_DST: Dst = make_dst(b"mous", VERSION, b's', b'1');
 #[non_exhaustive]
 pub enum Error {
     InvalidAnchorSet,
-    InvalidToken,
+    InvalidEndorsement,
     InvalidRequest,
     InvalidResponse,
     SigningFailed,
@@ -166,7 +168,7 @@ impl core::fmt::Display for Error {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(match self {
             Error::InvalidAnchorSet => "VOLE-IHAT: invalid Anchor Set",
-            Error::InvalidToken => "VOLE-IHAT: invalid token",
+            Error::InvalidEndorsement => "VOLE-IHAT: invalid endorsement",
             Error::InvalidRequest => "VOLE-IHAT: invalid request",
             Error::InvalidResponse => "VOLE-IHAT: invalid response",
             Error::SigningFailed => "VOLE-IHAT: failed to derive signature",
@@ -314,7 +316,7 @@ impl RedeemInstance<'_> {
     }
 }
 
-// Tokens and Anchor Sets.
+// Endorsements and Anchor Sets.
 
 fn xof(dst: &[u8], seed: &Seed) -> Shake128 {
     let mut h = Shake128::new();
@@ -378,20 +380,20 @@ impl<'a> AnchorSet<'a> {
             i.conditional_assign(&(u as u64), eq);
             found |= eq;
         }
-        if bool::from(found) { Ok(i as usize) } else { Err(Error::InvalidToken) }
+        if bool::from(found) { Ok(i as usize) } else { Err(Error::InvalidEndorsement) }
     }
 }
 
-/// Parameters agreed upon out of band by the Client and Moderator for token redemption.
+/// Parameters agreed upon out of band by the Client and Moderator for endorsement redemption.
 ///
 /// # Privacy Considerations
 ///
 /// Allowing an untrusted Moderator to vary `anchors` or `max_shows` per Client creates a privacy
-/// probing vector: shrinking or varying `anchors` can narrow down which Anchor issued the token,
-/// and varying `max_shows` can reveal how many shows a Client has already used in `ctx_red` based
-/// on whether the Client refuses to redeem. Higher-level protocols should ensure that `anchors`
-/// and `max_shows` are fixed or authenticated across Clients rather than chosen adaptively per
-/// request.
+/// probing vector: shrinking or varying `anchors` can narrow down which Anchor issued the
+/// endorsement, and varying `max_shows` can reveal how many shows a Client has already used in
+/// `ctx_red` based on whether the Client refuses to redeem. Higher-level protocols should ensure
+/// that `anchors` and `max_shows` are fixed or authenticated across Clients rather than chosen
+/// adaptively per request.
 #[derive(Clone, Copy)]
 pub struct RedeemConfig<'a> {
     anchors: &'a AnchorSet<'a>,
@@ -437,28 +439,29 @@ impl<'a> RedeemConfig<'a> {
 /// Client state while awaiting the Anchor's issue response.
 ///
 /// This type intentionally does not implement `Clone` to discourage finalizing the same pending
-/// token more than once.
-pub struct PendingToken {
+/// endorsement more than once.
+pub struct PendingEndorsement {
     nf_key: NfKey,
     r: Opening,
     t: Commitment,
 }
 
-impl core::fmt::Debug for PendingToken {
+impl core::fmt::Debug for PendingEndorsement {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("PendingToken").finish_non_exhaustive()
+        f.debug_struct("PendingEndorsement").finish_non_exhaustive()
     }
 }
 
-impl PendingToken {
-    /// Serialize the pending token into a fixed-size byte array for persistent client storage.
+impl PendingEndorsement {
+    /// Serialize the pending endorsement into a fixed-size byte array for persistent client
+    /// storage.
     ///
     /// The issuance context is not included in the serialized bytes and must be supplied by the
-    /// application to [`PendingToken::from_bytes`].
+    /// application to [`PendingEndorsement::from_bytes`].
     ///
-    /// The output contains secret token material and must be stored securely.
-    pub fn to_bytes(&self) -> [u8; PENDING_TOKEN_BYTES] {
-        let mut out = [0u8; PENDING_TOKEN_BYTES];
+    /// The output contains secret endorsement material and must be stored securely.
+    pub fn to_bytes(&self) -> [u8; PENDING_ENDORSEMENT_BYTES] {
+        let mut out = [0u8; PENDING_ENDORSEMENT_BYTES];
         let mut dst = out.as_mut_slice();
         write_slice(&mut dst, &self.nf_key);
         write_slice(&mut dst, &self.r);
@@ -466,13 +469,13 @@ impl PendingToken {
         out
     }
 
-    /// Deserialize a pending token previously produced by [`PendingToken::to_bytes`] for the
-    /// application-supplied issuance context `ctx_iss`, recomputing the commitment from the
+    /// Deserialize a pending endorsement previously produced by [`PendingEndorsement::to_bytes`]
+    /// for the application-supplied issuance context `ctx_iss`, recomputing the commitment from the
     /// opening so inconsistent state is unrepresentable.
     ///
-    /// Returns [`Error::InvalidEncoding`] if `bytes.len() != PENDING_TOKEN_BYTES`.
+    /// Returns [`Error::InvalidEncoding`] if `bytes.len() != PENDING_ENDORSEMENT_BYTES`.
     pub fn from_bytes(mut bytes: &[u8], ctx_iss: &Context) -> Result<Self, Error> {
-        if bytes.len() != PENDING_TOKEN_BYTES {
+        if bytes.len() != PENDING_ENDORSEMENT_BYTES {
             return Err(Error::InvalidEncoding);
         }
         let nf_key = read_array(&mut bytes);
@@ -483,26 +486,26 @@ impl PendingToken {
     }
 }
 
-/// A VOLE-IHAT token.
+/// A VOLE-IHAT endorsement.
 #[derive(Clone)]
-pub struct Token {
+pub struct Endorsement {
     nf_key: NfKey,
     r: Opening,
     s: Preimage,
 }
 
-impl core::fmt::Debug for Token {
+impl core::fmt::Debug for Endorsement {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("Token").finish_non_exhaustive()
+        f.debug_struct("Endorsement").finish_non_exhaustive()
     }
 }
 
-impl Token {
-    /// Serialize the token into a fixed-size byte array for persistent client storage.
+impl Endorsement {
+    /// Serialize the endorsement into a fixed-size byte array for persistent client storage.
     ///
-    /// The output contains secret token material and must be stored securely.
-    pub fn to_bytes(&self) -> [u8; TOKEN_BYTES] {
-        let mut out = [0u8; TOKEN_BYTES];
+    /// The output contains secret endorsement material and must be stored securely.
+    pub fn to_bytes(&self) -> [u8; ENDORSEMENT_BYTES] {
+        let mut out = [0u8; ENDORSEMENT_BYTES];
         let mut dst = out.as_mut_slice();
         write_slice(&mut dst, &self.nf_key);
         write_slice(&mut dst, &self.r);
@@ -511,14 +514,14 @@ impl Token {
         out
     }
 
-    /// Deserialize a token previously produced by [`Token::to_bytes`].
+    /// Deserialize an endorsement previously produced by [`Endorsement::to_bytes`].
     ///
-    /// This does not verify the token's UOV signature against an Anchor verification key; only
-    /// deserialize bytes from trusted, authenticated local storage.
+    /// This does not verify the endorsement's UOV signature against an Anchor verification key;
+    /// only deserialize bytes from trusted, authenticated local storage.
     ///
-    /// Returns [`Error::InvalidEncoding`] if `bytes.len() != TOKEN_BYTES`.
+    /// Returns [`Error::InvalidEncoding`] if `bytes.len() != ENDORSEMENT_BYTES`.
     pub fn from_bytes(mut bytes: &[u8]) -> Result<Self, Error> {
-        if bytes.len() != TOKEN_BYTES {
+        if bytes.len() != ENDORSEMENT_BYTES {
             return Err(Error::InvalidEncoding);
         }
         let nf_key = read_array(&mut bytes);

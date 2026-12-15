@@ -44,20 +44,22 @@ fn bench_ihat(c: &mut Criterion) {
     let mut g = c.benchmark_group("ihat");
     g.sample_size(30).measurement_time(Duration::from_secs(3));
 
-    g.bench_function("IssueRequest", |b| b.iter(|| black_box(ihat::issue_request(&ctx_iss, &mut rng))));
-    let (pending, req) = ihat::issue_request(&ctx_iss, &mut rng);
-    g.bench_function("IssueResponse", |b| b.iter(|| black_box(ihat::issue_response(&sk, &req, &ctx_iss).unwrap())));
+    g.bench_function("issue_request", |b| b.iter(|| black_box(ihat::issue_request(&ctx_iss, &mut rng))));
+    let (pending_endorsement, req) = ihat::issue_request(&ctx_iss, &mut rng);
+    g.bench_function("issue_response", |b| b.iter(|| black_box(ihat::issue_response(&sk, &req, &ctx_iss).unwrap())));
     let resp = ihat::issue_response(&sk, &req, &ctx_iss).unwrap();
-    g.bench_function("FinalizeIssue", |b| b.iter(|| black_box(pending.finalize_issue(pk, &resp).unwrap())));
-    let token = pending.finalize_issue(pk, &resp).unwrap();
+    g.bench_function("finalize_issue", |b| {
+        b.iter(|| black_box(pending_endorsement.finalize_issue(pk, &resp).unwrap()))
+    });
+    let endorsement = pending_endorsement.finalize_issue(pk, &resp).unwrap();
     for n in [1, 8, 64] {
         let anchors = anchor_set(n);
         let config = ihat::RedeemConfig::new(&anchors, ctx_iss, ctx_red, 1).unwrap();
-        g.bench_with_input(BenchmarkId::new("RedeemRequest", n), &n, |b, _| {
-            b.iter(|| black_box(token.redeem_request(&config, &cd, 0, &mut rng).unwrap()))
+        g.bench_with_input(BenchmarkId::new("redeem_request", n), &n, |b, _| {
+            b.iter(|| black_box(endorsement.redeem_request(&config, &cd, 0, &mut rng).unwrap()))
         });
-        let rreq = token.redeem_request(&config, &cd, 0, &mut rng).unwrap();
-        g.bench_with_input(BenchmarkId::new("FinalizeRedeem", n), &n, |b, _| {
+        let rreq = endorsement.redeem_request(&config, &cd, 0, &mut rng).unwrap();
+        g.bench_with_input(BenchmarkId::new("finalize_redeem", n), &n, |b, _| {
             b.iter(|| black_box(ihat::finalize_redeem(&config, &rreq, &cd).unwrap()))
         });
     }
@@ -76,21 +78,21 @@ fn bench_act(c: &mut Criterion) {
     let mut g = c.benchmark_group("act");
     g.sample_size(30).measurement_time(Duration::from_secs(3));
 
-    g.bench_function("IssueRequest", |b| b.iter(|| black_box(act::issue_request(&ctx_cred, &mut rng))));
-    let (pending, req) = act::issue_request(&ctx_cred, &mut rng);
-    g.bench_function("IssueResponse", |b| {
+    g.bench_function("issue_request", |b| b.iter(|| black_box(act::issue_request(&ctx_cred, &mut rng))));
+    let (pending_credential, req) = act::issue_request(&ctx_cred, &mut rng);
+    g.bench_function("issue_response", |b| {
         b.iter(|| black_box(act::issue_response(&sk, &req, &ctx_cred, T_INIT).unwrap()))
     });
     let resp = act::issue_response(&sk, &req, &ctx_cred, T_INIT).unwrap();
-    g.bench_function("FinalizeIssue", |b| b.iter(|| black_box(pending.finalize_issue(pk, &resp).unwrap())));
+    g.bench_function("finalize_issue", |b| b.iter(|| black_box(pending_credential.finalize_issue(pk, &resp).unwrap())));
 
-    let token = pending.finalize_issue(pk, &resp).unwrap();
-    g.bench_function("SpendRequest", |b| {
-        b.iter(|| black_box(token.spend_request(pk, D, &ctx_cred, &cd, &mut rng).unwrap()))
+    let credential = pending_credential.finalize_issue(pk, &resp).unwrap();
+    g.bench_function("spend_request", |b| {
+        b.iter(|| black_box(credential.spend_request(pk, D, &ctx_cred, &cd, &mut rng).unwrap()))
     });
-    let (pend, sreq) = token.spend_request(pk, D, &ctx_cred, &cd, &mut rng).unwrap();
-    g.bench_function("VerifySpend", |b| b.iter(|| black_box(act::verify_spend(pk, &sreq, &ctx_cred, &cd).unwrap())));
-    g.bench_function("IssueRefund", |b| {
+    let (pending_spend, sreq) = credential.spend_request(pk, D, &ctx_cred, &cd, &mut rng).unwrap();
+    g.bench_function("verify_spend", |b| b.iter(|| black_box(act::verify_spend(pk, &sreq, &ctx_cred, &cd).unwrap())));
+    g.bench_function("issue_refund", |b| {
         b.iter_batched(
             || act::verify_spend(pk, &sreq, &ctx_cred, &cd).unwrap(),
             |pending_refund| black_box(pending_refund.issue_refund(&sk, 0).unwrap()),
@@ -98,11 +100,11 @@ fn bench_act(c: &mut Criterion) {
         )
     });
     let sresp = act::verify_spend(pk, &sreq, &ctx_cred, &cd).unwrap().issue_refund(&sk, 0).unwrap();
-    let pend_bytes = pend.to_bytes();
-    g.bench_function("FinalizeSpend", |b| {
+    let pending_spend_bytes = pending_spend.to_bytes();
+    g.bench_function("finalize_spend", |b| {
         b.iter_batched(
-            || act::PendingSpend::from_bytes(&pend_bytes, &ctx_cred).unwrap(),
-            |p| black_box(p.finalize_spend(pk, &sresp).unwrap()),
+            || act::PendingSpend::from_bytes(&pending_spend_bytes, &ctx_cred).unwrap(),
+            |pending_spend| black_box(pending_spend.finalize_spend(pk, &sresp).unwrap()),
             BatchSize::SmallInput,
         )
     });
@@ -119,12 +121,12 @@ fn bench_blind_sign(c: &mut Criterion) {
     let mut g = c.benchmark_group("blind_sign");
     g.sample_size(30).measurement_time(Duration::from_secs(3));
 
-    g.bench_function("IssueRequest", |b| b.iter(|| black_box(blind_sign::issue_request(vk, &msg, &mut rng))));
+    g.bench_function("issue_request", |b| b.iter(|| black_box(blind_sign::issue_request(vk, &msg, &mut rng))));
     let (pending, req) = blind_sign::issue_request(vk, &msg, &mut rng);
-    g.bench_function("IssueResponse", |b| b.iter(|| black_box(blind_sign::issue_response(&sk, &req).unwrap())));
+    g.bench_function("issue_response", |b| b.iter(|| black_box(blind_sign::issue_response(&sk, &req).unwrap())));
     let resp = blind_sign::issue_response(&sk, &req).unwrap();
     let pending_bytes = pending.to_bytes();
-    g.bench_function("FinalizeIssue", |b| {
+    g.bench_function("finalize_issue", |b| {
         b.iter_batched(
             || {
                 let (p, req) = blind_sign::issue_request(vk, &msg, &mut rng);
@@ -134,7 +136,7 @@ fn bench_blind_sign(c: &mut Criterion) {
             BatchSize::SmallInput,
         )
     });
-    g.bench_function("FinalizeIssueFromBytes", |b| {
+    g.bench_function("finalize_issue_from_bytes", |b| {
         b.iter_batched(
             || blind_sign::PendingBlindSignature::from_bytes(&pending_bytes).unwrap(),
             |p| black_box(p.finalize_issue(vk, &resp, &cd).unwrap()),
@@ -142,7 +144,7 @@ fn bench_blind_sign(c: &mut Criterion) {
         )
     });
     let sig = pending.finalize_issue(vk, &resp, &cd).unwrap();
-    g.bench_function("Verify", |b| b.iter(|| black_box(blind_sign::verify(vk, &msg, &sig, &cd)).unwrap()));
+    g.bench_function("verify", |b| b.iter(|| black_box(blind_sign::verify(vk, &msg, &sig, &cd)).unwrap()));
     g.finish();
 }
 

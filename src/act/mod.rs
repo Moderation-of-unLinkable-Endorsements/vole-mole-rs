@@ -14,19 +14,21 @@
 
 //! VOLE-ACT: An Anonymous Credit Token (ACT) from VOLE-in-the-Head and UOV.
 //!
-//! A Client obtains a token holding an initial number of credits that the Issuer assigns. Spending
-//! credits consumes the token and returns a change token with the updated balance. The Issuer
-//! learns how many credits were spent, but not the balance, and can't link spends to each other or
-//! to issuance. The Issuer can also refund credits into the change token.
+//! An ACT is a moderator credential: a Client obtains a credential holding an initial number of
+//! credits that the Moderator assigns. Spending credits consumes the credential and returns an
+//! updated credential with the new balance. The Moderator learns how many credits were spent, but
+//! not the balance, and can't link spends to each other or to issuance. The Moderator can also
+//! refund credits into the updated credential.
 //!
-//! Tokens are bound to a credential context `ctx_cred`, for example to limit the epoch in which they
-//! were issued. Contexts are application-defined 16-byte values that the parties agree on out of
-//! band. Each spend is also bound to a 32-byte `challenge_digest` (e.g., the hash of a request or
-//! spend challenge) so a spend proof cannot be substituted against a different challenge.
+//! Credentials are bound to a credential context `ctx_cred`, for example to limit the epoch in
+//! which they were issued. Contexts are application-defined 16-byte values that the parties agree
+//! on out of band. Each spend is also bound to a 32-byte `challenge_digest` (e.g., the hash of a
+//! request or spend challenge) so a spend proof cannot be substituted against a different
+//! challenge.
 //!
-//! To prevent double spends, the Issuer must record the nullifier of each accepted spend and
-//! reject repeats for as long as it accepts tokens under that key and credential context. In a
-//! concurrent Issuer, checking and recording a verified nullifier must be atomic.
+//! To prevent double spends, the Moderator must record the nullifier of each accepted spend and
+//! reject repeats for as long as it accepts credentials under that key and credential context. In a
+//! concurrent Moderator, checking and recording a verified nullifier must be atomic.
 //!
 //! # Example
 //!
@@ -39,9 +41,9 @@
 //!
 //! let ctx_cred: act::Context = *b"epoch 2026-10-06";
 //!
-//! // Setup: The Issuer generates a key pair and publishes its verification key. It remembers the
-//! // nullifier of every token that's spent, for as long as it accepts tokens for this key and
-//! // credential context.
+//! // Setup: The Moderator generates a key pair and publishes its verification key. It remembers
+//! // the nullifier of every credential that's spent, for as long as it accepts credentials for
+//! // this key and credential context.
 //! let sk = act::IssueKey::generate(&mut rng);
 //! // Clients expand the published verification key.
 //! let vk = &act::VerifyKey::new(sk.verify_key().as_bytes());
@@ -49,33 +51,34 @@
 //!
 //! // Issue.
 //! //
-//! // Client: Request a token.
-//! let (pending, request) = act::issue_request(&ctx_cred, &mut rng);
-//! // Issuer: Respond to a valid request, assigning 100 credits.
+//! // Client: Request a credential.
+//! let (pending_credential, request) = act::issue_request(&ctx_cred, &mut rng);
+//! // Moderator: Respond to a valid request, assigning 100 credits.
 //! let response = act::issue_response(&sk, &request, &ctx_cred, 100).expect("valid request");
-//! // Client: Finalize the token.
-//! let token = pending.finalize_issue(vk, &response).unwrap();
-//! assert_eq!(token.balance(), Some(100));
+//! // Client: Finalize the credential.
+//! let credential = pending_credential.finalize_issue(vk, &response).unwrap();
+//! assert_eq!(credential.balance(), Some(100));
 //!
 //! // Spend.
 //! //
-//! // Client and Issuer agree on the digest of the challenge that triggered the spend.
+//! // Client and Moderator agree on the digest of the challenge that triggered the spend.
 //! let challenge_digest = [1; act::CHALLENGE_DIGEST_BYTES];
 //! // Client: Request to spend 30 credits.
-//! let (pending, request) = token.spend_request(vk, 30, &ctx_cred, &challenge_digest, &mut rng).unwrap();
-//! // Issuer: Accept a valid spend of the expected price, record the nullifier, and refund 5
+//! let (pending_spend, request) =
+//!     credential.spend_request(vk, 30, &ctx_cred, &challenge_digest, &mut rng).unwrap();
+//! // Moderator: Accept a valid spend of the expected price, record the nullifier, and refund 5
 //! // credits.
 //! let pending_refund = act::verify_spend(vk, &request, &ctx_cred, &challenge_digest).expect("valid request");
-//! assert_eq!(pending_refund.spent(), 30);
-//! assert!(spent.insert(*pending_refund.nf()));
+//! assert_eq!(pending_refund.spend_amount(), 30);
+//! assert!(spent.insert(*pending_refund.nullifier()));
 //! let response = pending_refund.issue_refund(&sk, 5).unwrap();
-//! // Client: Finalize the spend and keep the change token.
-//! let token = pending.finalize_spend(vk, &response).unwrap();
-//! assert_eq!(token.balance(), Some(75));
+//! // Client: Finalize the spend and keep the updated credential.
+//! let credential = pending_spend.finalize_spend(vk, &response).unwrap();
+//! assert_eq!(credential.balance(), Some(75));
 //!
-//! // A replayed request has the same nullifier, so the Issuer rejects it.
+//! // A replayed request has the same nullifier, so the Moderator rejects it.
 //! let pending_refund = act::verify_spend(vk, &request, &ctx_cred, &challenge_digest).unwrap();
-//! assert!(spent.contains(pending_refund.nf()));
+//! assert!(spent.contains(pending_refund.nullifier()));
 //! ```
 
 mod issue;
@@ -102,7 +105,7 @@ use rand_core::CryptoRng;
 /// format, and so requires a new [`VERSION`].
 type VoleithParams = voleith::Em128f;
 
-crate::keypair::define_keypair!("Issuer");
+crate::keypair::define_keypair!("A Moderator");
 
 pub const VERSION: u8 = 0;
 pub type Credits = u64;
@@ -124,10 +127,10 @@ type Commitment = [u8; COMMITMENT_BYTES];
 pub const ISSUE_RESPONSE_BYTES: usize = CREDIT_BYTES + N;
 pub type IssueResponse = [u8; ISSUE_RESPONSE_BYTES];
 pub type SpendResponse = [u8; SPEND_RESPONSE_BYTES];
-/// Length of a serialized [`Token`].
-pub const TOKEN_BYTES: usize = NF_BYTES + CREDIT_BYTES + R_BYTES + CREDIT_BYTES + N;
-/// Length of a serialized [`PendingToken`].
-pub const PENDING_TOKEN_BYTES: usize = NF_BYTES + R_BYTES;
+/// Length of a serialized [`Credential`].
+pub const CREDENTIAL_BYTES: usize = NF_BYTES + CREDIT_BYTES + R_BYTES + CREDIT_BYTES + N;
+/// Length of a serialized [`PendingCredential`].
+pub const PENDING_CREDENTIAL_BYTES: usize = NF_BYTES + R_BYTES;
 /// Length of a serialized [`PendingSpend`].
 pub const PENDING_SPEND_BYTES: usize = NF_BYTES + CREDIT_BYTES + R_BYTES;
 type Opening = [u8; R_BYTES];
@@ -143,7 +146,7 @@ const TAG_DST: Dst = make_dst(b"rata", VERSION, b't', b'0');
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Error {
-    WrongIssuer,
+    WrongModerator,
     InsufficientBalance,
     ChangeOverflow,
     InvalidRequest,
@@ -155,7 +158,7 @@ pub enum Error {
 impl core::fmt::Display for Error {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(match self {
-            Error::WrongIssuer => "VOLE-ACT: token wasn't issued by this Issuer for this credential context",
+            Error::WrongModerator => "VOLE-ACT: credential wasn't issued by this Moderator for this credential context",
             Error::InsufficientBalance => "VOLE-ACT: insufficient balance",
             Error::ChangeOverflow => "VOLE-ACT: change exceeds the largest credit value",
             Error::InvalidRequest => "VOLE-ACT: invalid request",
@@ -195,7 +198,7 @@ fn tag_state(c: &Commitment, x: Credits) -> State {
     s
 }
 
-/// The commitment to a token's state: a prefix of Keccak-p[800, 12], the permutation of
+/// The commitment to a credential's state: a prefix of Keccak-p[800, 12], the permutation of
 /// [MiniSHAKE](https://eprint.iacr.org/2026/2363), applied to the encoded state.
 fn commit(nf: &Nullifier, ctx_cred: &Context, t: Credits, r: &Opening) -> Commitment {
     keccak800::keccak_p800(com_state(nf, ctx_cred, t, r))[..COMMITMENT_BYTES].try_into().unwrap()
@@ -207,7 +210,7 @@ fn tag(c: &Commitment, x: Credits) -> uov::Target {
     keccak800::keccak_p800(tag_state(c, x))[..M].try_into().unwrap()
 }
 
-// Tokens.
+// Credentials.
 
 /// Expand a seed into (nf, r, rho).
 fn expand_seed(dst: &[u8], seed: &Seed) -> (Nullifier, Opening, ProveSeed) {
@@ -220,12 +223,13 @@ fn expand_seed(dst: &[u8], seed: &Seed) -> (Nullifier, Opening, ProveSeed) {
     (nf, r, rho)
 }
 
-/// A VOLE-ACT token with a spendable [`balance`](Token::balance). A newly issued token starts
-/// with the credits assigned by the Issuer; a change token's balance includes any refund.
+/// A VOLE-ACT credential with a spendable [`balance`](Credential::balance). A newly issued
+/// credential starts with the credits assigned by the Moderator; an updated credential's balance
+/// includes any refund.
 ///
-/// Each token can only be spent once: after sending a spend request, keep the token only as long
-/// as needed to retry sending the same request (see [`Token::spend_request`]).
-pub struct Token {
+/// Each credential can only be spent once: after sending a spend request, keep the credential only
+/// as long as needed to retry sending the same request (see [`Credential::spend_request`]).
+pub struct Credential {
     nf: Nullifier,
     t: Credits,
     r: Opening,
@@ -233,32 +237,32 @@ pub struct Token {
     s: Preimage,
 }
 
-impl core::fmt::Debug for Token {
+impl core::fmt::Debug for Credential {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("Token").finish_non_exhaustive()
+        f.debug_struct("Credential").finish_non_exhaustive()
     }
 }
 
-/// Client state while awaiting the Issuer's issue response.
+/// Client state while awaiting the Moderator's issue response.
 ///
-/// Discard the pending token once [`PendingToken::finalize_issue`] succeeds. Finalizing it again
-/// would produce a duplicate copy of a one-shot [`Token`].
-pub struct PendingToken {
+/// Discard the pending credential once [`PendingCredential::finalize_issue`] succeeds. Finalizing
+/// it again would produce a duplicate copy of a one-shot [`Credential`].
+pub struct PendingCredential {
     nf: Nullifier,
     r: Opening,
     c: Commitment,
 }
 
-impl core::fmt::Debug for PendingToken {
+impl core::fmt::Debug for PendingCredential {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("PendingToken").finish_non_exhaustive()
+        f.debug_struct("PendingCredential").finish_non_exhaustive()
     }
 }
 
-/// Client state while awaiting the Issuer's spend response.
+/// Client state while awaiting the Moderator's spend response.
 ///
 /// Discard the pending spend once [`PendingSpend::finalize_spend`] succeeds. Finalizing it again
-/// would produce a duplicate copy of a one-shot [`Token`].
+/// would produce a duplicate copy of a one-shot [`Credential`].
 pub struct PendingSpend {
     nf: Nullifier,
     t: Credits,
@@ -272,7 +276,7 @@ impl core::fmt::Debug for PendingSpend {
     }
 }
 
-/// Issuer state for a spend request whose proof [`verify_spend`] has verified, awaiting
+/// Moderator state for a spend request whose proof [`verify_spend`] has verified, awaiting
 /// [`PendingRefund::issue_refund`].
 ///
 /// Issue at most one refund per spend (see [`PendingRefund::issue_refund`]).
@@ -285,34 +289,34 @@ pub struct PendingRefund {
 }
 
 impl PendingRefund {
-    /// The nullifier of the spent token.
-    pub fn nf(&self) -> &Nullifier {
+    /// The nullifier of the spent credential.
+    pub fn nullifier(&self) -> &Nullifier {
         &self.nf
     }
 
     /// The number of credits spent.
-    pub fn spent(&self) -> Credits {
+    pub fn spend_amount(&self) -> Credits {
         self.d
     }
 }
 
-impl Token {
+impl Credential {
     /// The total balance available to spend, including any refund, or `None` if the balance
     /// exceeds `Credits::MAX`.
     ///
     /// When this returns `None`, a spend must spend enough credits that the remaining change fits
-    /// in [`Credits`]; otherwise [`Token::spend_request`] returns [`Error::ChangeOverflow`].
+    /// in [`Credits`]; otherwise [`Credential::spend_request`] returns [`Error::ChangeOverflow`].
     pub fn balance(&self) -> Option<Credits> {
         self.t.checked_add(self.x)
     }
 
-    /// Serialize the token into a fixed-size byte array for persistent client storage.
+    /// Serialize the credential into a fixed-size byte array for persistent client storage.
     ///
-    /// The output contains secret token material and must be stored securely. When spending a
-    /// persisted token, atomically delete or replace its stored bytes (for example, with the
-    /// serialized [`PendingSpend`]) so a crash or retry cannot spend the same token twice.
-    pub fn to_bytes(&self) -> [u8; TOKEN_BYTES] {
-        let mut out = [0u8; TOKEN_BYTES];
+    /// The output contains secret credential material and must be stored securely. When spending a
+    /// persisted credential, atomically delete or replace its stored bytes (for example, with the
+    /// serialized [`PendingSpend`]) so a crash or retry cannot spend the same credential twice.
+    pub fn to_bytes(&self) -> [u8; CREDENTIAL_BYTES] {
+        let mut out = [0u8; CREDENTIAL_BYTES];
         let mut dst = out.as_mut_slice();
         write_slice(&mut dst, &self.nf);
         write_slice(&mut dst, &self.t.to_le_bytes());
@@ -323,14 +327,14 @@ impl Token {
         out
     }
 
-    /// Deserialize a token previously produced by [`Token::to_bytes`].
+    /// Deserialize a credential previously produced by [`Credential::to_bytes`].
     ///
-    /// This does not verify the token's UOV signature against an Issuer verification key; only
-    /// deserialize bytes from trusted, authenticated local storage.
+    /// This does not verify the credential's UOV signature against a Moderator verification key;
+    /// only deserialize bytes from trusted, authenticated local storage.
     ///
-    /// Returns [`Error::InvalidEncoding`] if `bytes.len() != TOKEN_BYTES`.
+    /// Returns [`Error::InvalidEncoding`] if `bytes.len() != CREDENTIAL_BYTES`.
     pub fn from_bytes(mut bytes: &[u8]) -> Result<Self, Error> {
-        if bytes.len() != TOKEN_BYTES {
+        if bytes.len() != CREDENTIAL_BYTES {
             return Err(Error::InvalidEncoding);
         }
         let nf = read_array(&mut bytes);
@@ -343,17 +347,17 @@ impl Token {
     }
 }
 
-impl PendingToken {
-    /// Serialize the pending token into a fixed-size byte array for persistent client storage.
+impl PendingCredential {
+    /// Serialize the pending credential into a fixed-size byte array for persistent client storage.
     ///
     /// The credential context is not included in the serialized bytes and must be supplied by the
-    /// application to [`PendingToken::from_bytes`].
+    /// application to [`PendingCredential::from_bytes`].
     ///
-    /// The output contains secret token material and must be stored securely. Do not deserialize
-    /// and finalize the same bytes more than once, as that would produce duplicate copies of a
-    /// one-shot [`Token`].
-    pub fn to_bytes(&self) -> [u8; PENDING_TOKEN_BYTES] {
-        let mut out = [0u8; PENDING_TOKEN_BYTES];
+    /// The output contains secret credential material and must be stored securely. Do not
+    /// deserialize and finalize the same bytes more than once, as that would produce duplicate
+    /// copies of a one-shot [`Credential`].
+    pub fn to_bytes(&self) -> [u8; PENDING_CREDENTIAL_BYTES] {
+        let mut out = [0u8; PENDING_CREDENTIAL_BYTES];
         let mut dst = out.as_mut_slice();
         write_slice(&mut dst, &self.nf);
         write_slice(&mut dst, &self.r);
@@ -361,13 +365,13 @@ impl PendingToken {
         out
     }
 
-    /// Deserialize a pending token previously produced by [`PendingToken::to_bytes`] for the
-    /// application-supplied credential context `ctx_cred`, recomputing the commitment from the
+    /// Deserialize a pending credential previously produced by [`PendingCredential::to_bytes`] for
+    /// the application-supplied credential context `ctx_cred`, recomputing the commitment from the
     /// opening so inconsistent state is unrepresentable.
     ///
-    /// Returns [`Error::InvalidEncoding`] if `bytes.len() != PENDING_TOKEN_BYTES`.
+    /// Returns [`Error::InvalidEncoding`] if `bytes.len() != PENDING_CREDENTIAL_BYTES`.
     pub fn from_bytes(mut bytes: &[u8], ctx_cred: &Context) -> Result<Self, Error> {
-        if bytes.len() != PENDING_TOKEN_BYTES {
+        if bytes.len() != PENDING_CREDENTIAL_BYTES {
             return Err(Error::InvalidEncoding);
         }
         let nf = read_array(&mut bytes);
@@ -385,9 +389,9 @@ impl PendingSpend {
     /// The credential context is not included in the serialized bytes and must be supplied by the
     /// application to [`PendingSpend::from_bytes`].
     ///
-    /// The output contains secret token material and must be stored securely. Do not deserialize
-    /// and finalize the same bytes more than once, as that would produce duplicate copies of a
-    /// one-shot [`Token`].
+    /// The output contains secret credential material and must be stored securely. Do not
+    /// deserialize and finalize the same bytes more than once, as that would produce duplicate
+    /// copies of a one-shot [`Credential`].
     pub fn to_bytes(&self) -> [u8; PENDING_SPEND_BYTES] {
         let mut out = [0u8; PENDING_SPEND_BYTES];
         let mut dst = out.as_mut_slice();
