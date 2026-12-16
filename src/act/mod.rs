@@ -52,8 +52,8 @@
 //! // Issue.
 //! //
 //! // Client: Request a credential.
-//! let (pending_credential, request) = act::issue_request(&ctx_cred, &mut rng);
-//! // Moderator: Respond to a valid request, assigning an initial balance of 100.
+//! let (pending_credential, request) = act::issue_request(vk, &ctx_cred, &mut rng);
+//! // Moderator: Respond to a valid request, assigning 100 credits.
 //! let response = act::issue_response(&sk, &request, &ctx_cred, 100).expect("valid request");
 //! // Client: Finalize the credential.
 //! let credential = pending_credential.finalize_issue(vk, &response).unwrap();

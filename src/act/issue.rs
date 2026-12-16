@@ -23,12 +23,13 @@ pub(super) const ISSUE_WITNESS_BYTES: usize = ISSUE_WIT_OFF_STATES + COMMITTED_S
 const ISSUE_COM_TO_WIT: InputMap =
     input_map(&[(COM_OFF_R, ISSUE_WIT_OFF_R, R_BYTES), (COM_OFF_NF, ISSUE_WIT_OFF_NF, NF_BYTES)]);
 
-pub(super) struct IssueRelation {
+pub(super) struct IssueRelation<'a> {
+    vk: &'a uov::PublicKey,
     c: Commitment,
     ctx_cred: Context,
 }
 
-impl Relation for IssueRelation {
+impl Relation for IssueRelation<'_> {
     type Params = VoleithParams;
     const DST: Dst = ISSUE_PROOF_DST;
     const QS_DEGREE: usize = 9;
@@ -41,7 +42,7 @@ impl Relation for IssueRelation {
     }
 
     fn hash_instance(&self, h: &mut Shake128) {
-        h.update(&self.c).update(&self.ctx_cred);
+        h.update(self.vk.digest()).update(&self.c).update(&self.ctx_cred);
     }
 
     fn constraints<Q: Qs>(&self, q: &mut Q, _chal2: &[u8; QS_CHALLENGE_BYTES]) {
@@ -65,32 +66,35 @@ pub(super) const ISSUE_PROOF_BYTES: usize = voleith::proof_bytes::<IssueRelation
 pub const ISSUE_REQUEST_BYTES: usize = COMMITMENT_BYTES + ISSUE_PROOF_BYTES;
 const _: () = assert!(ISSUE_PROOF_BYTES == 7000);
 
-/// Generate an issue request for the credential context. Returns the Client's pending credential
-/// and the request to send to the Moderator.
+/// Generate an ACT issuance request for the given Moderator and credential context.
 ///
 /// The Moderator assigns the credential's initial balance in its response.
-pub fn issue_request(ctx_cred: &Context, rng: &mut (impl CryptoRng + ?Sized)) -> (PendingCredential, Vec<u8>) {
+pub fn issue_request(
+    vk: &VerifyKey,
+    ctx_cred: &Context,
+    rng: &mut (impl CryptoRng + ?Sized),
+) -> (PendingCredential, Vec<u8>) {
     let mut seed = [0u8; SEED_BYTES];
     rng.fill_bytes(&mut seed);
-    issue_request_with_seed(ctx_cred, &seed)
+    issue_request_with_seed(vk, ctx_cred, &seed)
 }
 
-pub(super) fn issue_request_with_seed(ctx_cred: &Context, seed: &Seed) -> (PendingCredential, Vec<u8>) {
+pub(super) fn issue_request_with_seed(vk: &VerifyKey, ctx_cred: &Context, seed: &Seed) -> (PendingCredential, Vec<u8>) {
     let (nf, r, rho) = expand_seed(&ISSUE_SEED_DST, seed);
     let c = commit(&nf, ctx_cred, 0, &r);
     let w = encode_issue_witness(&nf, ctx_cred, &r);
-    let proof = voleith::prove(&IssueRelation { c, ctx_cred: *ctx_cred }, &w, &rho);
+    let relation = IssueRelation { vk: vk.uov(), c, ctx_cred: *ctx_cred };
+    let proof = voleith::prove(&relation, &w, &rho);
     let mut req = Vec::with_capacity(ISSUE_REQUEST_BYTES);
     req.extend_from_slice(&c);
     req.extend_from_slice(&proof);
     (PendingCredential { nf, r, c }, req)
 }
 
-/// Respond to an issue request for the credential context with the Moderator's issuance key,
-/// assigning the credential an initial balance of `initial_balance`.
+/// Issue an ACT for the given issuance request, assigning `initial_balance` as the initial balance.
 ///
-/// Returns [`Error::InvalidRequest`] if the request has the wrong length or its proof doesn't
-/// verify for `ctx_cred`, and [`Error::SigningFailed`] if signature derivation fails.
+/// Returns [`Error::InvalidRequest`] if the request is invalid for the issuance key and credential
+/// context. Returns [`Error::SigningFailed`] if signature derivation fails.
 pub fn issue_response(
     sk: &IssueKey,
     request: &[u8],
@@ -101,7 +105,8 @@ pub fn issue_response(
         return Err(Error::InvalidRequest);
     }
     let c: Commitment = request[..COMMITMENT_BYTES].try_into().unwrap();
-    if !voleith::verify(&IssueRelation { c, ctx_cred: *ctx_cred }, &request[COMMITMENT_BYTES..]) {
+    let relation = IssueRelation { vk: sk.verify_key().uov(), c, ctx_cred: *ctx_cred };
+    if !voleith::verify(&relation, &request[COMMITMENT_BYTES..]) {
         return Err(Error::InvalidRequest);
     }
     let s = sk.derive_preimage(&tag(&c, initial_balance)).map_err(|_| Error::SigningFailed)?;
