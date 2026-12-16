@@ -16,6 +16,8 @@ use super::*;
 
 /// Request issuance of a blind signature for the given message from an Issuer with verification key `vk`.
 /// Returns the Client's pending signature and the outbound request.
+///
+/// Panics if `msg` is longer than `u32::MAX` bytes.
 pub fn issue_request(
     vk: &VerifyKey,
     msg: &[u8],
@@ -84,7 +86,7 @@ impl PendingBlindSignature {
         // Step 2 of proof generation. Bind the instance (including the challenge digest) and the
         // witness suffix (s); the witness prefix (r) was committed in step 1.
         let rel = SigRelation { vk, h: st.h, challenge_digest: *challenge_digest };
-        let proof = voleith::prove_commit(&rel, &s, st.pending, &st.refresher);
+        let proof = voleith::prove_commit(&rel, &s, st.pending, Some(&st.refresher));
         let mut sig = Vec::with_capacity(SIGNATURE_BYTES);
         sig.extend_from_slice(&proof);
         sig.extend_from_slice(&st.refresher);

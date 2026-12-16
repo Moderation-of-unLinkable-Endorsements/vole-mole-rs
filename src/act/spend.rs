@@ -92,7 +92,7 @@ pub(super) struct SpendRelation<'a> {
 
 impl Relation for SpendRelation<'_> {
     type Params = VoleithParams;
-    const DST: &'static [u8] = &SPEND_PROOF_DST;
+    const DST: Dst = SPEND_PROOF_DST;
     const QS_DEGREE: usize = KeccakParams::QS_DEGREE;
     // The witness starts with the 16-byte uniform commitment opening `r` that is never revealed
     // and is thus safe to reuse for this purpose.

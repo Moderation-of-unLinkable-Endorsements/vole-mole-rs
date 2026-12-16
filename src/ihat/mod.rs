@@ -104,6 +104,7 @@ use crate::dst::ihat::{
     COM as COM_DST, DERIVE as DERIVE_DST, ISSUE_PROOF as ISSUE_PROOF_DST, ISSUE_SEED as ISSUE_SEED_DST,
     REDEEM_COMBINE as REDEEM_COMBINE_DST, REDEEM_PROOF as REDEEM_PROOF_DST, REDEEM_SEED as REDEEM_SEED_DST,
 };
+use crate::dst::{Dst, Hash};
 use crate::uov::{self, M, N, Preimage};
 use crate::voleith::block::Block;
 use crate::voleith::hash::Shake128;
@@ -290,8 +291,8 @@ fn add_signature_constraint<Q: Qs>(
     b: &[Q::Bit<1>],
     wit_off_s: usize,
     out: &[Q::Bit<OUTPUT_DEGREE>],
-    chal2: &[u8],
-    dst: &[u8],
+    chal2: &[u8; QS_CHALLENGE_BYTES],
+    dst: &Dst,
 ) {
     let l = Combination::new(chal2, dst);
     let s: [Q::Val<1>; N] = core::array::from_fn(|i| q.witness_byte(wit_off_s + i));
@@ -334,13 +335,13 @@ impl RedeemInstance<'_> {
 
 // Endorsements and Anchor Sets.
 
-fn xof(dst: &[u8], seed: &Seed) -> Shake128 {
-    let mut h = Shake128::new();
-    h.update(dst).update(seed);
-    h
+fn xof(dst: &Dst, seed: &Seed) -> Shake128 {
+    let mut h = Hash::new(dst);
+    h.update(seed);
+    h.xof()
 }
 
-fn expand_redeem_seed(dst: &[u8], seed: &Seed) -> ProveSeed {
+fn expand_redeem_seed(dst: &Dst, seed: &Seed) -> ProveSeed {
     let mut rho = [0u8; PROVE_SEED_BYTES];
     xof(dst, seed).squeeze(&mut rho);
     rho

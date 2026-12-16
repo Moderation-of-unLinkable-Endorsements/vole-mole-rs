@@ -14,10 +14,11 @@
 
 //! Evaluation of a random linear combination of the UOV public map on committed values.
 
+use crate::dst::{Dst, Hash};
 use crate::uov::{M, N, PublicKey, for_each_monomial};
 use crate::voleith::block::Block;
 use crate::voleith::gf128::{EMBED_BASIS, mul};
-use crate::voleith::hash::Shake128;
+use crate::voleith::params::QS_CHALLENGE_BYTES;
 use crate::voleith::qs::Qs;
 
 /// sum_k l[k] * a[k], with l derived from chal2.
@@ -27,9 +28,9 @@ pub struct Combination {
 }
 
 impl Combination {
-    pub fn new(chal2: &[u8], dst: &[u8]) -> Combination {
-        let mut h = Shake128::new();
-        h.update(chal2).update(dst);
+    pub fn new(chal2: &[u8; QS_CHALLENGE_BYTES], dst: &Dst) -> Combination {
+        let mut h = Hash::new(dst);
+        h.update(chal2);
         let bytes: [u8; 16 * M] = h.finalize();
         Combination::from_coeffs(core::array::from_fn(|k| Block::load(&bytes[16 * k..])))
     }

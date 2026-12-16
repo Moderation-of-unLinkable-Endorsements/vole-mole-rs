@@ -70,6 +70,7 @@ use crate::circuit::uov::{Combination, qs_eval_combined_public_map};
 use crate::dst::blind_sign::{
     COMBINE as COMBINE_DST, PROOF as PROOF_DST, REFRESHER as REFRESHER_DST, SEED as SEED_DST, TARGET as TARGET_DST,
 };
+use crate::dst::{Dst, Hash};
 use crate::read_array;
 use crate::uov::{self, M, N, Preimage, Target};
 use crate::voleith::block::Block;
@@ -77,7 +78,7 @@ use crate::voleith::gf128::{Wide, embed8};
 use crate::voleith::hash::Shake128;
 use crate::voleith::params::{Layout, QS_CHALLENGE_BYTES};
 use crate::voleith::qs::Qs;
-use crate::voleith::{self, Binding, PROVE_SEED_BYTES, PendingProof, ProveSeed, Relation};
+use crate::voleith::{self, Binding, PROVE_SEED_BYTES, PendingProof, ProveSeed, Relation, VoleGenDigest};
 use rand_core::CryptoRng;
 
 crate::keypair::define_keypair!("An Issuer");
@@ -143,7 +144,7 @@ struct SigRelation<'a> {
 
 impl Relation for SigRelation<'_> {
     type Params = voleith::Em128f;
-    const DST: &'static [u8] = &PROOF_DST;
+    const DST: Dst = PROOF_DST;
     const QS_DEGREE: usize = 2;
 
     // The witness begins with the target mask r, which the Issuer can derive once it knows the
@@ -188,7 +189,8 @@ impl Relation for SigRelation<'_> {
 
 const PROOF_LAYOUT: Layout = voleith::layout::<SigRelation>(WITNESS_BYTES);
 const PROOF_BYTES: usize = PROOF_LAYOUT.proof_bytes;
-const DELAYED: Binding<'static, SigRelation<'static>> = Binding::Delayed { witness_bytes: WITNESS_BYTES };
+const DELAYED: Binding<'static, SigRelation<'static>> =
+    Binding::Delayed { witness_bytes: WITNESS_BYTES, witness_prefix_bytes: WIT_OFF_S };
 
 // The PoMFRIT signature consists of the VOLEitH proof and the refresher (rand). The verifier
 // recomputes the refresher commitment (rand_com) from rand.
@@ -199,28 +201,22 @@ const _: () = assert!(SIGNATURE_BYTES == 5611);
 
 /// Appendix D.3: rand_com = H(rand)
 fn commit_to_refresher(refresher: &Refresher) -> Refresher {
-    let mut h = Shake128::new();
-    h.update(&REFRESHER_DST).update(refresher);
+    let mut h = Hash::new(&REFRESHER_DST);
+    h.update(refresher);
     h.finalize()
 }
 
-/// Algorithm 2: h <- H(vk, pi1, msg), where pi1 is the output of VOLE generation (`chal1` and the
-/// partial `proof`), including the correction of the target mask.
+/// Algorithm 2: h <- H(vk, pi1, msg), where pi1 is the output of VOLE generation, represented by its
+/// digest, which binds the correction of the target mask.
 ///
 /// Unlike the paper, the Client samples r for the instance P(s) = h + r rather than borrowing it
 /// from the VOLE generator. This simplifies PoMFRIT by not treating the borrowed VOLEs as a special
 /// case, at the cost of sending M additional corrections in the proof. On the other hand, the
 /// additional corrections must be bound to h, or the Client could easily forge many signatures for
 /// the same target.
-fn hash_to_target(vk: &uov::PublicKey, chal1: &[u8], proof: &[u8], msg: &[u8]) -> Target {
-    let p = &PROOF_LAYOUT;
-    let mut h = Shake128::new();
-    h.update(&TARGET_DST)
-        .update(vk.digest())
-        .update(chal1)
-        .update(&proof[p.off_vole_check..p.off_correction])
-        .update(&proof[p.off_correction..p.off_correction + M])
-        .update(msg);
+fn hash_to_target(vk: &uov::PublicKey, vole_gen_digest: &VoleGenDigest, msg: &[u8]) -> Target {
+    let mut h = Hash::new(&TARGET_DST);
+    h.update(vk.digest()).update(vole_gen_digest).update_var(msg);
     h.finalize()
 }
 
@@ -241,8 +237,9 @@ fn sign_start(vk: &uov::PublicKey, msg: &[u8], seed: &Seed) -> SigState {
     let mut rho: ProveSeed = [0; PROVE_SEED_BYTES];
     let mut refresher: Refresher = [0; REFRESHER_BYTES];
     let mut r: Target = [0; M];
-    let mut x = Shake128::new();
-    x.update(&SEED_DST).update(seed).update(vk.digest()).update(msg);
+    let mut x = Hash::new(&SEED_DST);
+    x.update(seed).update(vk.digest()).update_var(msg);
+    let mut x = x.xof();
     x.squeeze(&mut rho);
     x.squeeze(&mut refresher);
     x.squeeze(&mut r);
@@ -250,10 +247,10 @@ fn sign_start(vk: &uov::PublicKey, msg: &[u8], seed: &Seed) -> SigState {
     // Line 4: Step 1 of proof generation (pi1). The witness prefix (r) is known; the instance
     // depends on pi1, and the witness suffix (s) comes from the Issuer's response.
     let refresher_com = commit_to_refresher(&refresher);
-    let pending = voleith::vole_gen(DELAYED, &r, &rho, &refresher_com);
+    let pending = voleith::vole_gen(DELAYED, &r, &rho, Some(&refresher_com));
 
     // Line 5: Compute the target, binding it to pi1.
-    let h = hash_to_target(vk, pending.chal1(), pending.partial_proof(), msg);
+    let h = hash_to_target(vk, &pending.vole_gen_digest(), msg);
     SigState { r, h, refresher, pending }
 }
 
