@@ -31,7 +31,7 @@ pub(super) struct IssueRelation<'a> {
 
 impl Relation for IssueRelation<'_> {
     type Params = VoleithParams;
-    const DST: Dst = ISSUE_PROOF_DST;
+    const DST: &'static [u8] = &ISSUE_PROOF_DST;
     const QS_DEGREE: usize = 9;
     // The witness starts with the 16-byte uniform commitment opening `r` that is never revealed
     // and is thus safe to reuse for this purpose.
@@ -47,18 +47,18 @@ impl Relation for IssueRelation<'_> {
 
     fn constraints<Q: Qs>(&self, q: &mut Q, _chal2: &[u8; QS_CHALLENGE_BYTES]) {
         add_bit_constraints(q, 8 * ISSUE_WITNESS_BYTES);
-        let public = com_state(&[0; NF_BYTES], &self.ctx_cred, 0, &[0; R_BYTES]);
+        let public = com_state(&[0; NF_BYTES], 0, &[0; R_BYTES]);
         let input = qs_input(q, &public, &ISSUE_COM_TO_WIT);
         let out = qs_keccak(q, &input, ISSUE_WIT_OFF_STATES, 8 * COMMITMENT_BYTES);
         add_output_constraints(q, &out, &self.c);
     }
 }
 
-pub(super) fn encode_issue_witness(nf: &Nullifier, ctx_cred: &Context, r: &Opening) -> Vec<u8> {
+pub(super) fn encode_issue_witness(nf: &Nullifier, r: &Opening) -> Vec<u8> {
     let mut w = vec![0u8; ISSUE_WITNESS_BYTES];
     w[ISSUE_WIT_OFF_R..][..R_BYTES].copy_from_slice(r);
     w[ISSUE_WIT_OFF_NF..][..NF_BYTES].copy_from_slice(nf);
-    keccak800::encode_committed_states(&mut w[ISSUE_WIT_OFF_STATES..], com_state(nf, ctx_cred, 0, r));
+    keccak800::encode_committed_states(&mut w[ISSUE_WIT_OFF_STATES..], com_state(nf, 0, r));
     w
 }
 
@@ -81,14 +81,14 @@ pub fn issue_request(
 
 pub(super) fn issue_request_with_seed(vk: &VerifyKey, ctx_cred: &Context, seed: &Seed) -> (PendingCredential, Vec<u8>) {
     let (nf, r, rho) = expand_seed(&ISSUE_SEED_DST, seed);
-    let c = commit(&nf, ctx_cred, 0, &r);
-    let w = encode_issue_witness(&nf, ctx_cred, &r);
+    let c = commit(&nf, 0, &r);
+    let w = encode_issue_witness(&nf, &r);
     let relation = IssueRelation { vk: vk.uov(), c, ctx_cred: *ctx_cred };
     let proof = voleith::prove(&relation, &w, &rho);
     let mut req = Vec::with_capacity(ISSUE_REQUEST_BYTES);
     req.extend_from_slice(&c);
     req.extend_from_slice(&proof);
-    (PendingCredential { nf, r, c }, req)
+    (PendingCredential { nf, r, c, ctx_cred: *ctx_cred }, req)
 }
 
 /// Issue an ACT for the given issuance request, assigning `initial_balance` as the initial balance.
@@ -109,7 +109,7 @@ pub fn issue_response(
     if !voleith::verify(&relation, &request[COMMITMENT_BYTES..]) {
         return Err(Error::InvalidRequest);
     }
-    let s = sk.derive_preimage(&tag(&c, initial_balance)).map_err(|_| Error::SigningFailed)?;
+    let s = sk.derive_preimage(&tag(&c, initial_balance, ctx_cred)).map_err(|_| Error::SigningFailed)?;
     let mut response = [0u8; ISSUE_RESPONSE_BYTES];
     response[..BALANCE_BYTES].copy_from_slice(&initial_balance.to_le_bytes());
     response[BALANCE_BYTES..].copy_from_slice(&s);
@@ -129,7 +129,7 @@ impl PendingCredential {
         }
         let initial_balance = u64::from_le_bytes(response[..BALANCE_BYTES].try_into().unwrap());
         let s: Preimage = response[BALANCE_BYTES..].try_into().unwrap();
-        if vk.uov().eval(&s) != tag(&self.c, initial_balance) {
+        if vk.uov().eval(&s) != tag(&self.c, initial_balance, &self.ctx_cred) {
             return Err(Error::InvalidResponse);
         }
         Ok(Credential { nf: self.nf, t: 0, r: self.r, x: initial_balance, s })

@@ -17,6 +17,7 @@ subtle = { version = "2.6", default-features = false, features = ["core_hint_bla
 criterion = { version = "0.7", default-features = false }
 getrandom = { version = "0.4.3", features = ["sys_rng"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
+sha2 = "0.11"
 
 [profile.release]
 lto = true

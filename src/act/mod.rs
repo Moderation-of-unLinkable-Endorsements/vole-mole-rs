@@ -21,10 +21,10 @@
 //! into the updated credential.
 //!
 //! Credentials are bound to a credential context `ctx_cred`, for example to limit the epoch in
-//! which they were issued. Contexts are application-defined 16-byte values that the parties agree
-//! on out of band. Each spend is also bound to a 32-byte `challenge_digest` (e.g., the hash of a
-//! request or spend challenge) so a spend proof cannot be substituted against a different
-//! challenge.
+//! which they were issued. Contexts are application-defined 32-byte values (for example, the hash
+//! of a label) that the parties agree on out of band. Each spend is also bound to a 32-byte
+//! `challenge_digest` (e.g., the hash of a request or spend challenge) so a spend proof cannot be
+//! substituted against a different challenge.
 //!
 //! To prevent double spends, the Moderator must record the nullifier of each accepted spend and
 //! reject repeats for as long as it accepts credentials under that key and credential context. In a
@@ -35,11 +35,12 @@
 //! ```
 //! use std::collections::HashSet;
 //! use getrandom::{SysRng, rand_core::UnwrapErr};
+//! use sha2::{Digest, Sha256};
 //! use vole_mole::act;
 //!
 //! let mut rng = UnwrapErr(SysRng);
 //!
-//! let ctx_cred: act::Context = *b"epoch 2026-10-06";
+//! let ctx_cred: act::Context = Sha256::digest(b"epoch 2026-10-06").into();
 //!
 //! // Setup: The Moderator generates a key pair and publishes its verification key. It remembers
 //! // the nullifier of every credential that's spent, for as long as it accepts credentials for
@@ -87,16 +88,20 @@ pub use issue::{ISSUE_REQUEST_BYTES, issue_request, issue_response};
 pub use spend::{SPEND_REQUEST_BYTES, SPEND_RESPONSE_BYTES, verify_spend};
 
 use crate::circuit::keccak800::{
-    self, COMMITTED_STATES_BYTES, InputMap, OUTPUT_DEGREE, State, input_map, qs_byte, qs_input, qs_keccak,
+    self, COMMITTED_STATES_BYTES, InputMap, OUTPUT_DEGREE, State, init_state, input_map, qs_byte, qs_input, qs_keccak,
 };
 use crate::circuit::uov::{Combination, qs_eval_combined_public_map};
 use crate::circuit::{add_bit_constraints, add_output_constraints};
+use crate::dst::act::{
+    COM as COM_DST, ISSUE_PROOF as ISSUE_PROOF_DST, ISSUE_SEED as ISSUE_SEED_DST, SPEND_COMBINE as SPEND_COMBINE_DST,
+    SPEND_PROOF as SPEND_PROOF_DST, SPEND_SEED as SPEND_SEED_DST, TAG as TAG_DST,
+};
 use crate::uov::{self, M, N, Preimage};
 use crate::voleith::block::Block;
 use crate::voleith::hash::Shake128;
 use crate::voleith::params::QS_CHALLENGE_BYTES;
 use crate::voleith::qs::Qs;
-use crate::voleith::{self, Dst, PROVE_SEED_BYTES, ProveSeed, Relation, make_dst};
+use crate::voleith::{self, PROVE_SEED_BYTES, ProveSeed, Relation};
 use crate::{read_array, write_slice};
 use rand_core::CryptoRng;
 
@@ -111,7 +116,7 @@ pub type Balance = u64;
 const BALANCE_BYTES: usize = 8;
 const BALANCE_BITS: usize = 64;
 pub const NF_BYTES: usize = 24;
-pub const CTX_BYTES: usize = 16;
+pub const CTX_BYTES: usize = 32;
 pub const CHALLENGE_DIGEST_BYTES: usize = 32;
 const COMMITMENT_BYTES: usize = 32;
 const SEED_BYTES: usize = 32;
@@ -133,14 +138,6 @@ pub const PENDING_CREDENTIAL_BYTES: usize = NF_BYTES + R_BYTES;
 /// Length of a serialized [`PendingSpend`].
 pub const PENDING_SPEND_BYTES: usize = NF_BYTES + BALANCE_BYTES + R_BYTES;
 type Opening = [u8; R_BYTES];
-
-const COM_DST: Dst = make_dst(b"rata", VERSION, b'c', b'0');
-const ISSUE_PROOF_DST: Dst = make_dst(b"rata", VERSION, b'i', b'0');
-const ISSUE_SEED_DST: Dst = make_dst(b"rata", VERSION, b's', b'0');
-const SPEND_COMBINE_DST: Dst = make_dst(b"rata", VERSION, b'l', b'0');
-const SPEND_PROOF_DST: Dst = make_dst(b"rata", VERSION, b'p', b'0');
-const SPEND_SEED_DST: Dst = make_dst(b"rata", VERSION, b's', b'1');
-const TAG_DST: Dst = make_dst(b"rata", VERSION, b't', b'0');
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -172,41 +169,58 @@ impl std::error::Error for Error {}
 
 // Commitment and tag.
 
-const COM_OFF_R: usize = 7;
-const COM_OFF_CTX: usize = COM_OFF_R + 25;
-const COM_OFF_T: usize = COM_OFF_CTX + CTX_BYTES;
-const COM_OFF_NF: usize = COM_OFF_T + BALANCE_BYTES;
-const TAG_OFF_C: usize = 7 + 25;
+const COM_OFF_NF: usize = 0;
+const COM_OFF_T: usize = COM_OFF_NF + NF_BYTES;
+const COM_OFF_R: usize = COM_OFF_T + BALANCE_BYTES;
+const COM_END: usize = COM_OFF_R + R_BYTES;
+const TAG_OFF_C: usize = 0;
 const TAG_OFF_X: usize = TAG_OFF_C + COMMITMENT_BYTES;
+const TAG_OFF_CTX: usize = TAG_OFF_X + BALANCE_BYTES;
+const TAG_END: usize = TAG_OFF_CTX + CTX_BYTES;
 
-fn com_state(nf: &Nullifier, ctx_cred: &Context, t: Balance, r: &Opening) -> State {
-    let mut s = [0u8; 100];
-    s[..7].copy_from_slice(&COM_DST);
-    s[COM_OFF_R..][..R_BYTES].copy_from_slice(r);
-    s[COM_OFF_CTX..][..CTX_BYTES].copy_from_slice(ctx_cred);
-    s[COM_OFF_T..][..BALANCE_BYTES].copy_from_slice(&t.to_le_bytes());
+/// The initial state of [`commit`], with `t` encoded in little-endian:
+///
+/// ```text
+/// 0        24    32      48                           96      100
+/// +--------+-----+-------+----------------------------+-------+
+/// | nf     | t   | r     | zeros                      | DST   |
+/// +--------+-----+-------+----------------------------+-------+
+/// ```
+fn com_state(nf: &Nullifier, t: Balance, r: &Opening) -> State {
+    let mut s = init_state::<COM_END>(&COM_DST);
     s[COM_OFF_NF..][..NF_BYTES].copy_from_slice(nf);
+    s[COM_OFF_T..][..BALANCE_BYTES].copy_from_slice(&t.to_le_bytes());
+    s[COM_OFF_R..][..R_BYTES].copy_from_slice(r);
     s
 }
 
-fn tag_state(c: &Commitment, x: Balance) -> State {
-    let mut s = [0u8; 100];
-    s[..7].copy_from_slice(&TAG_DST);
+/// The initial state of [`tag`], with `x` encoded in little-endian:
+///
+/// ```text
+/// 0          32    40         72                      96      100
+/// +----------+-----+----------+-----------------------+-------+
+/// | c        | x   | ctx_cred | zeros                 | DST   |
+/// +----------+-----+----------+-----------------------+-------+
+/// ```
+fn tag_state(c: &Commitment, x: Balance, ctx_cred: &Context) -> State {
+    let mut s = init_state::<TAG_END>(&TAG_DST);
     s[TAG_OFF_C..][..COMMITMENT_BYTES].copy_from_slice(c);
     s[TAG_OFF_X..][..BALANCE_BYTES].copy_from_slice(&x.to_le_bytes());
+    s[TAG_OFF_CTX..][..CTX_BYTES].copy_from_slice(ctx_cred);
     s
 }
 
 /// The commitment to a credential's state: a prefix of Keccak-p[800, 12], the permutation of
 /// [MiniSHAKE](https://eprint.iacr.org/2026/2363), applied to the encoded state.
-fn commit(nf: &Nullifier, ctx_cred: &Context, t: Balance, r: &Opening) -> Commitment {
-    keccak800::keccak_p800(com_state(nf, ctx_cred, t, r))[..COMMITMENT_BYTES].try_into().unwrap()
+fn commit(nf: &Nullifier, t: Balance, r: &Opening) -> Commitment {
+    keccak800::keccak_p800(com_state(nf, t, r))[..COMMITMENT_BYTES].try_into().unwrap()
 }
 
-/// The UOV target signed for a commitment and refund: a prefix of Keccak-p[800, 12] (the
-/// MiniSHAKE permutation) applied to the encoded commitment and refund.
-fn tag(c: &Commitment, x: Balance) -> uov::Target {
-    keccak800::keccak_p800(tag_state(c, x))[..M].try_into().unwrap()
+/// The UOV target signed for a commitment, refund, and credential context: a prefix of
+/// Keccak-p[800, 12] (the MiniSHAKE permutation) applied to the encoded inputs. The signature binds
+/// the credential to the context.
+fn tag(c: &Commitment, x: Balance, ctx_cred: &Context) -> uov::Target {
+    keccak800::keccak_p800(tag_state(c, x, ctx_cred))[..M].try_into().unwrap()
 }
 
 // Credentials.
@@ -250,6 +264,7 @@ pub struct PendingCredential {
     nf: Nullifier,
     r: Opening,
     c: Commitment,
+    ctx_cred: Context,
 }
 
 impl core::fmt::Debug for PendingCredential {
@@ -267,6 +282,7 @@ pub struct PendingSpend {
     t: Balance,
     r: Opening,
     c: Commitment,
+    ctx_cred: Context,
 }
 
 impl core::fmt::Debug for PendingSpend {
@@ -285,6 +301,7 @@ pub struct PendingRefund {
     d: Balance,
     c_next: Commitment,
     vk_digest: [u8; uov::PUBLIC_KEY_DIGEST_BYTES],
+    ctx_cred: Context,
 }
 
 impl PendingRefund {
@@ -376,8 +393,8 @@ impl PendingCredential {
         let nf = read_array(&mut bytes);
         let r = read_array(&mut bytes);
         debug_assert!(bytes.is_empty());
-        let c = commit(&nf, ctx_cred, 0, &r);
-        Ok(Self { nf, r, c })
+        let c = commit(&nf, 0, &r);
+        Ok(Self { nf, r, c, ctx_cred: *ctx_cred })
     }
 }
 
@@ -414,8 +431,8 @@ impl PendingSpend {
         let t = u64::from_le_bytes(read_array(&mut bytes));
         let r = read_array(&mut bytes);
         debug_assert!(bytes.is_empty());
-        let c = commit(&nf, ctx_cred, t, &r);
-        Ok(Self { nf, t, r, c })
+        let c = commit(&nf, t, &r);
+        Ok(Self { nf, t, r, c, ctx_cred: *ctx_cred })
     }
 }
 

@@ -26,6 +26,9 @@
 //! - [`blind_sign`]: The [PoMFRIT] blind signature, a building block for Privacy Pass or a simple
 //!   MOLE Moderator Credential.
 //!
+//! Integers in messages, serialized state, and hash inputs are encoded in little-endian, and bit
+//! `j` of byte `k` of a witness is witness bit `8 * k + j`.
+//!
 //! [UOV]: https://csrc.nist.gov/csrc/media/Projects/pqc-dig-sig/documents/UOV_Specification_R3.pdf
 //! [FAEST]: https://faest.info
 //! [PoMFRIT]: https://ia.cr/2026/109
@@ -39,6 +42,7 @@ compile_error!("vole-mole requires a little-endian target");
 pub mod act;
 pub mod blind_sign;
 mod circuit;
+mod dst;
 pub mod ihat;
 #[cfg(test)]
 mod kat;

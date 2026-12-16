@@ -92,7 +92,7 @@ pub(super) struct SpendRelation<'a> {
 
 impl Relation for SpendRelation<'_> {
     type Params = VoleithParams;
-    const DST: Dst = SPEND_PROOF_DST;
+    const DST: &'static [u8] = &SPEND_PROOF_DST;
     const QS_DEGREE: usize = 9;
     // The witness starts with the 16-byte uniform commitment opening `r` that is never revealed
     // and is thus safe to reuse for this purpose.
@@ -129,7 +129,7 @@ impl Relation for SpendRelation<'_> {
         }
 
         // V1: Com() and Tag().
-        let public = com_state(&self.nf, &self.ctx_cred, 0, &[0; R_BYTES]);
+        let public = com_state(&self.nf, 0, &[0; R_BYTES]);
         let input = qs_input(q, &public, &SPEND_COM_TO_WIT);
         let com_out = qs_keccak(q, &input, SPEND_WIT_OFF_COM_STATES, 8 * COMMITMENT_BYTES);
         for (i, o) in com_out.iter().enumerate() {
@@ -139,7 +139,7 @@ impl Relation for SpendRelation<'_> {
             q.add_constraint::<OUTPUT_DEGREE>(&v);
         }
 
-        let input = qs_input(q, &tag_state(&[0; COMMITMENT_BYTES], 0), &SPEND_TAG_TO_WIT);
+        let input = qs_input(q, &tag_state(&[0; COMMITMENT_BYTES], 0, &self.ctx_cred), &SPEND_TAG_TO_WIT);
         let tag_out = qs_keccak(q, &input, SPEND_WIT_OFF_TAG_STATES, 8 * M);
 
         let l = Combination::new(chal2, &SPEND_COMBINE_DST);
@@ -154,7 +154,7 @@ impl Relation for SpendRelation<'_> {
         q.add_constraint::<OUTPUT_DEGREE>(&x);
 
         // V2: Com() of the updated state.
-        let public = com_state(&[0; NF_BYTES], &self.ctx_cred, 0, &[0; R_BYTES]);
+        let public = com_state(&[0; NF_BYTES], 0, &[0; R_BYTES]);
         let input = qs_input(q, &public, &SPEND_COM_NEXT_TO_WIT);
         let out = qs_keccak(q, &input, SPEND_WIT_OFF_COM_NEXT_STATES, 8 * COMMITMENT_BYTES);
         add_output_constraints(q, &out, &self.c_next);
@@ -175,7 +175,7 @@ pub(super) struct SpendState {
 pub(super) fn encode_spend_witness(st: &SpendState, d: Balance, ctx_cred: &Context) -> Vec<u8> {
     let mut w = vec![0u8; SPEND_WITNESS_BYTES];
     let mut put = |off: usize, b: &[u8]| w[off..off + b.len()].copy_from_slice(b);
-    let com_in = com_state(&st.nf, ctx_cred, st.t, &st.r);
+    let com_in = com_state(&st.nf, st.t, &st.r);
     let c: Commitment = keccak800::keccak_p800(com_in)[..COMMITMENT_BYTES].try_into().unwrap();
     put(SPEND_WIT_OFF_R, &st.r);
     put(SPEND_WIT_OFF_T, &st.t.to_le_bytes());
@@ -188,10 +188,10 @@ pub(super) fn encode_spend_witness(st: &SpendState, d: Balance, ctx_cred: &Conte
     put(SPEND_WIT_OFF_K1, &carries(st.t, st.x).to_le_bytes());
     put(SPEND_WIT_OFF_K2, &carries(st.t_next, d).to_le_bytes());
     keccak800::encode_committed_states(&mut w[SPEND_WIT_OFF_COM_STATES..], com_in);
-    keccak800::encode_committed_states(&mut w[SPEND_WIT_OFF_TAG_STATES..], tag_state(&c, st.x));
+    keccak800::encode_committed_states(&mut w[SPEND_WIT_OFF_TAG_STATES..], tag_state(&c, st.x, ctx_cred));
     keccak800::encode_committed_states(
         &mut w[SPEND_WIT_OFF_COM_NEXT_STATES..],
-        com_state(&st.nf_next, ctx_cred, st.t_next, &st.r_next),
+        com_state(&st.nf_next, st.t_next, &st.r_next),
     );
     w
 }
@@ -248,7 +248,7 @@ impl Credential {
         challenge_digest: &ChallengeDigest,
         seed: &Seed,
     ) -> Result<(PendingSpend, Vec<u8>), Error> {
-        if !bool::from(vk.uov().eval(&self.s).ct_eq(&tag(&commit(&self.nf, ctx_cred, self.t, &self.r), self.x))) {
+        if !bool::from(vk.uov().eval(&self.s).ct_eq(&tag(&commit(&self.nf, self.t, &self.r), self.x, ctx_cred))) {
             return Err(Error::WrongModerator);
         }
         let (lo, carry) = self.t.overflowing_add(self.x);
@@ -260,7 +260,7 @@ impl Credential {
         }
 
         let (nf_next, r_next, rho) = expand_seed(&SPEND_SEED_DST, seed);
-        let c_next = commit(&nf_next, ctx_cred, t_next, &r_next);
+        let c_next = commit(&nf_next, t_next, &r_next);
         let st = SpendState { nf: self.nf, t: self.t, r: self.r, x: self.x, s: self.s, nf_next, t_next, r_next };
         let w = encode_spend_witness(&st, d, ctx_cred);
         let rel = SpendRelation {
@@ -278,7 +278,7 @@ impl Credential {
         req.extend_from_slice(&d.to_le_bytes());
         req.extend_from_slice(&c_next);
         req.extend_from_slice(&proof);
-        Ok((PendingSpend { nf: nf_next, t: t_next, r: r_next, c: c_next }, req))
+        Ok((PendingSpend { nf: nf_next, t: t_next, r: r_next, c: c_next, ctx_cred: *ctx_cred }, req))
     }
 }
 
@@ -315,7 +315,7 @@ pub fn verify_spend(
         return Err(Error::InvalidRequest);
     }
     let vk_digest = *vk.uov().digest();
-    Ok(PendingRefund { nf, d, c_next, vk_digest })
+    Ok(PendingRefund { nf, d, c_next, vk_digest, ctx_cred: *ctx_cred })
 }
 
 impl PendingRefund {
@@ -332,7 +332,7 @@ impl PendingRefund {
         if *sk.verify_key().uov().digest() != self.vk_digest {
             return Err(Error::WrongModerator);
         }
-        let s = sk.derive_preimage(&tag(&self.c_next, refund)).map_err(|_| Error::SigningFailed)?;
+        let s = sk.derive_preimage(&tag(&self.c_next, refund, &self.ctx_cred)).map_err(|_| Error::SigningFailed)?;
         let mut response = [0u8; SPEND_RESPONSE_BYTES];
         response[..BALANCE_BYTES].copy_from_slice(&refund.to_le_bytes());
         response[BALANCE_BYTES..].copy_from_slice(&s);
@@ -352,7 +352,7 @@ impl PendingSpend {
         }
         let x = u64::from_le_bytes(response[..BALANCE_BYTES].try_into().unwrap());
         let s: Preimage = response[BALANCE_BYTES..].try_into().unwrap();
-        if vk.uov().eval(&s) != tag(&self.c, x) {
+        if vk.uov().eval(&s) != tag(&self.c, x, &self.ctx_cred) {
             return Err(Error::InvalidResponse);
         }
         Ok(Credential { nf: self.nf, t: self.t, r: self.r, x, s })

@@ -25,12 +25,35 @@
 //!
 //! [MiniSHAKE]: https://eprint.iacr.org/2026/2363
 
+use crate::dst::{DST_BYTES, Dst};
 use crate::voleith::qs::Qs;
 
 pub const STATE_BYTES: usize = 100;
 pub const STATE_BITS: usize = 800;
 pub const ROUNDS: usize = 12;
 pub type State = [u8; STATE_BYTES];
+
+/// The minimum length of the suffix of each initial state that is constant: zero padding followed by
+/// the domain separation tag. Variable fields are packed from the start of the state.
+///
+/// An attacker who wants to open an output to a second input can choose the rest of the output
+/// state and apply the inverse permutation; the result is an opening only if this suffix matches,
+/// which takes about 2^(8 * MIN_RESERVED_BYTES) attempts.
+const MIN_RESERVED_BYTES: usize = 16;
+const DST_OFF: usize = STATE_BYTES - DST_BYTES;
+
+/// An initial state with domain separation tag `dst` and all variable fields zero. Fails to compile
+/// if variable fields ending at `FIELDS_END` leave fewer than [`MIN_RESERVED_BYTES`] constant.
+pub const fn init_state<const FIELDS_END: usize>(dst: &Dst) -> State {
+    const { assert!(FIELDS_END + MIN_RESERVED_BYTES <= STATE_BYTES) };
+    let mut s = [0u8; STATE_BYTES];
+    let mut i = 0;
+    while i < DST_BYTES {
+        s[DST_OFF + i] = dst[i];
+        i += 1;
+    }
+    s
+}
 
 pub const NUM_COMMITTED_STATES: usize = 2;
 pub const COMMITTED_STATES_BYTES: usize = NUM_COMMITTED_STATES * STATE_BYTES;

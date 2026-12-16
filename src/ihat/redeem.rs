@@ -98,7 +98,7 @@ pub(super) struct RedeemRelation<'a>(pub(super) RedeemInstance<'a>);
 
 impl Relation for RedeemRelation<'_> {
     type Params = VoleithParams;
-    const DST: Dst = REDEEM_PROOF_DST;
+    const DST: &'static [u8] = &REDEEM_PROOF_DST;
     const QS_DEGREE: usize = 9;
     // The witness starts with the 16-byte uniform commitment opening `r` that is never revealed
     // and is thus safe to reuse for this purpose.
