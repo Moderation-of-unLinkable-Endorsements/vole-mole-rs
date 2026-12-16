@@ -64,6 +64,9 @@ define_dsts! {
         REFRESHER = 4,
         TARGET = 5,
     }
+    uov = (4, crate::uov::VERSION) {
+        PREIMAGE = 1,
+    }
 }
 
 const fn eq(a: &Dst, b: &Dst) -> bool {

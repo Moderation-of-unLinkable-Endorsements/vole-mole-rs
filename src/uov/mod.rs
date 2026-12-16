@@ -16,7 +16,8 @@
 //!
 //! A port of the parts of pqov used by `src/uov/uov.cpp`: key generation from a seed, public key
 //! expansion, preimage derivation (`ov_derive_preimage`), and constant-time evaluation of the
-//! public map (`ov_publicmap_ct`). Outputs are byte-identical to pqov.
+//! public map (`ov_publicmap_ct`). Outputs are byte-identical to pqov, except that preimage
+//! derivation uses this crate's domain separation tag (see `crate::dst`).
 //!
 //! [`SecretKey::derive_preimage`] signs whatever target it's given, so it's a building block for
 //! the protocols in this crate, not a signing API. The protocols wrap these keys in their own key
@@ -58,7 +59,8 @@ const P1_BYTES: usize = M * V * (V + 1) / 2;
 const P2_BYTES: usize = M * V * O;
 const P3_BYTES: usize = M * O * (O + 1) / 2;
 const MAX_ATTEMPT_VINEGAR: usize = 256;
-const PREIMAGE_DST: &[u8] = b"pqov-derive-preimage";
+
+pub const VERSION: u8 = 0;
 
 const _: () = assert!(PUBLIC_KEY_BYTES == 46591);
 const _: () = assert!(EXPANDED_PUBLIC_KEY_BYTES == P1_BYTES + P2_BYTES + P3_BYTES);
