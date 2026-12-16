@@ -15,6 +15,7 @@
 //! Preimage derivation (pqov's `ov_derive_preimage`).
 
 use super::*;
+use crate::dst::uov::PREIMAGE as PREIMAGE_DST;
 use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
 
 /// Solve L x = rhs in constant time, where `l` is column-major (column j is `l[j * M..][..M]`).
@@ -91,7 +92,7 @@ pub(super) fn derive_preimage<B: Backend>(sk: &SecretKey, pk: &PublicKey, target
     let mut prefix = Shake256::new();
     prefix.absorb(target);
     prefix.absorb(&sk.sk_seed);
-    prefix.absorb(PREIMAGE_DST);
+    prefix.absorb(&PREIMAGE_DST);
 
     let p1 = &pk.expanded[..P1_BYTES];
     for n_attempt in 0..MAX_ATTEMPT_VINEGAR {
