@@ -94,6 +94,7 @@ use crate::dst::act::{
     COM as COM_DST, ISSUE_PROOF as ISSUE_PROOF_DST, ISSUE_SEED as ISSUE_SEED_DST, SPEND_COMBINE as SPEND_COMBINE_DST,
     SPEND_PROOF as SPEND_PROOF_DST, SPEND_SEED as SPEND_SEED_DST, TAG as TAG_DST,
 };
+use crate::dst::{Dst, Hash};
 use crate::uov::{self, M, N, Preimage};
 use crate::voleith::block::Block;
 use crate::voleith::hash::Shake128;
@@ -228,9 +229,10 @@ fn tag(c: &Commitment, x: Balance, ctx_cred: &Context) -> uov::Target {
 // Credentials.
 
 /// Expand a seed into (nf, r, rho).
-fn expand_seed(dst: &[u8], seed: &Seed) -> (Nullifier, Opening, ProveSeed) {
-    let mut h = Shake128::new();
-    h.update(dst).update(seed);
+fn expand_seed(dst: &Dst, seed: &Seed) -> (Nullifier, Opening, ProveSeed) {
+    let mut h = Hash::new(dst);
+    h.update(seed);
+    let mut h = h.xof();
     let (mut nf, mut r, mut rho) = ([0u8; NF_BYTES], [0u8; R_BYTES], [0u8; PROVE_SEED_BYTES]);
     h.squeeze(&mut nf);
     h.squeeze(&mut r);

@@ -18,8 +18,51 @@
 //! of the scheme, `version` is the scheme's `VERSION`, and `purpose` is a byte identifying the
 //! use of the tag within the scheme.
 
+use crate::voleith::hash::Shake128;
+
 pub const DST_BYTES: usize = 4;
 pub type Dst = [u8; DST_BYTES];
+
+/// The final byte of every SHAKE128 query made by the schemes. It's distinct from the final bytes
+/// of the queries made by the VOLEitH proof system, which are all below 0x80.
+const HASH_SUFFIX: u8 = 0x80;
+
+/// A SHAKE128 query framed as `DST || fields || HASH_SUFFIX`.
+#[derive(Clone)]
+pub(crate) struct Hash(Shake128);
+
+impl Hash {
+    pub fn new(dst: &Dst) -> Self {
+        let mut h = Shake128::new();
+        h.update(dst);
+        Self(h)
+    }
+
+    /// Absorb a field whose length is fixed given the DST.
+    pub fn update(&mut self, data: &[u8]) -> &mut Self {
+        self.0.update(data);
+        self
+    }
+
+    /// Absorb a variable-length field, prefixed by its length.
+    ///
+    /// Panics if `data` is longer than `u32::MAX` bytes.
+    pub fn update_var(&mut self, data: &[u8]) -> &mut Self {
+        let len = u32::try_from(data.len()).expect("field longer than u32::MAX bytes");
+        self.0.update(&len.to_le_bytes()).update(data);
+        self
+    }
+
+    /// Finish the query and return the sponge to squeeze its output from.
+    pub fn xof(mut self) -> Shake128 {
+        self.0.update_byte(HASH_SUFFIX);
+        self.0
+    }
+
+    pub fn finalize<const N: usize>(self) -> [u8; N] {
+        self.xof().finalize()
+    }
+}
 
 const fn dst(scheme: u16, version: u8, purpose: u8) -> Dst {
     let s = scheme.to_le_bytes();
