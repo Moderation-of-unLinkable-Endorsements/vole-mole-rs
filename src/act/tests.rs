@@ -15,6 +15,7 @@
 //! Known-answer tests.
 
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use super::*;
 use crate::circuit::keccak800::{NUM_COMMITTED_STATES, SEGMENT_START};
@@ -135,8 +136,8 @@ fn generate_kat() -> Value {
             "issuer_sk": hex(&kat.issuer_sk),
             "nf": hex(&nf),
             "r": hex(&r),
-            "commitment": hex(&commit(&nf, &kat.ctx_cred, 0, &r)),
-            "issue_witness": hex(&issue::encode_issue_witness(&nf, &kat.ctx_cred, &r)),
+            "commitment": hex(&commit(&nf, 0, &r)),
+            "issue_witness": hex(&issue::encode_issue_witness(&nf, &r)),
             "issue_request": hex(&request),
             "issue_response": hex(&response),
             "spends": spends,
@@ -184,7 +185,7 @@ fn issue_credential(sk: &IssueKey, initial_balance: Balance, ctx_cred: &Context,
 fn moderator_assigns_initial_balance() {
     let sk = IssueKey::new(&[1u8; ISSUE_KEY_BYTES]);
     let vk = sk.verify_key();
-    let ctx: Context = *b"act-ctx-init-000";
+    let ctx: Context = Sha256::digest(b"act-ctx-init-000").into();
     let challenge_digest = [1; CHALLENGE_DIGEST_BYTES];
 
     // The same request can be answered with any initial balance, including 0.
@@ -211,8 +212,8 @@ fn moderator_assigns_initial_balance() {
 fn issue_negative_cases() {
     let sk = IssueKey::new(&[10u8; ISSUE_KEY_BYTES]);
     let other_sk = IssueKey::new(&[11u8; ISSUE_KEY_BYTES]);
-    let ctx: Context = *b"act-ctx-iss-0001";
-    let wrong_ctx: Context = *b"act-ctx-iss-0002";
+    let ctx: Context = Sha256::digest(b"act-ctx-iss-0001").into();
+    let wrong_ctx: Context = Sha256::digest(b"act-ctx-iss-0002").into();
     let initial_balance = 100;
 
     let (pending_credential, req) = issue::issue_request_with_seed(sk.verify_key(), &ctx, &[12u8; SEED_BYTES]);
@@ -267,8 +268,8 @@ fn spend_negative_cases() {
     let sk = IssueKey::new(&[20u8; ISSUE_KEY_BYTES]);
     let other_sk = IssueKey::new(&[21u8; ISSUE_KEY_BYTES]);
     let vk = sk.verify_key();
-    let ctx: Context = *b"act-ctx-spd-0001";
-    let wrong_ctx: Context = *b"act-ctx-spd-0002";
+    let ctx: Context = Sha256::digest(b"act-ctx-spd-0001").into();
+    let wrong_ctx: Context = Sha256::digest(b"act-ctx-spd-0002").into();
     let cd: ChallengeDigest = [0x42; CHALLENGE_DIGEST_BYTES];
 
     let credential = issue_credential(&sk, 10, &ctx, 22);
@@ -351,7 +352,7 @@ fn spend_negative_cases() {
 fn spend_u64_max_boundaries() {
     let sk = IssueKey::new(&[30u8; ISSUE_KEY_BYTES]);
     let vk = sk.verify_key();
-    let ctx: Context = *b"act-ctx-max-0001";
+    let ctx: Context = Sha256::digest(b"act-ctx-max-0001").into();
     let cd: ChallengeDigest = [0x77; CHALLENGE_DIGEST_BYTES];
 
     // Start with t = 0, x = u64::MAX, and refresh to t = u64::MAX, x = 0.
@@ -459,7 +460,8 @@ fn serialization_roundtrip_and_validation() {
     let pending_credential2 = PendingCredential::from_bytes(&pending_credential_bytes, &ctx_cred).unwrap();
     assert_eq!(pending_credential2.to_bytes(), pending_credential_bytes);
     let resp = issue_response(&sk, &req, &ctx_cred, 100).unwrap();
-    // Deserializing with the wrong ctx_cred or flipping any field recomputes a different commitment.
+    // Deserializing with the wrong ctx_cred recomputes a different tag, and flipping any field a
+    // different commitment.
     let bad_ctx_pending_credential = PendingCredential::from_bytes(&pending_credential_bytes, &wrong_ctx).unwrap();
     assert_eq!(bad_ctx_pending_credential.finalize_issue(vk, &resp).unwrap_err(), Error::InvalidResponse);
     for off in [0, NF_BYTES, PENDING_CREDENTIAL_BYTES - 1] {
@@ -497,7 +499,8 @@ fn serialization_roundtrip_and_validation() {
     assert_eq!(pending_spend2.to_bytes(), pending_spend_bytes);
     let pending_refund = verify_spend(vk, &sreq, &ctx_cred, &cd).unwrap();
     let sr = pending_refund.issue_refund(&sk, 25).unwrap();
-    // Deserializing with the wrong ctx_cred or flipping any field recomputes a different commitment.
+    // Deserializing with the wrong ctx_cred recomputes a different tag, and flipping any field a
+    // different commitment.
     let bad_ctx_pending_spend = PendingSpend::from_bytes(&pending_spend_bytes, &wrong_ctx).unwrap();
     assert_eq!(bad_ctx_pending_spend.finalize_spend(vk, &sr).unwrap_err(), Error::InvalidResponse);
     for off in [0, NF_BYTES, NF_BYTES + BALANCE_BYTES] {

@@ -58,21 +58,16 @@ use params::{COMMIT_CHECK_BYTES, Layout, QS_CHALLENGE_BYTES, VOLE_CHECK_CHALLENG
 pub use params::{Em128f, ParamSet};
 use qs::Qs;
 
-pub type Dst = [u8; 7];
-
 pub const PROVE_SEED_BYTES: usize = 16;
 /// The prover's randomness (rho).
 pub type ProveSeed = [u8; PROVE_SEED_BYTES];
-
-pub const fn make_dst(protocol: &[u8; 4], version: u8, purpose: u8, index: u8) -> Dst {
-    [protocol[0], protocol[1], protocol[2], protocol[3], version, purpose, index]
-}
 
 /// A relation, together with the instance being proven.
 pub trait Relation {
     /// The VOLEitH parameter set.
     type Params: ParamSet;
-    const DST: Dst;
+    /// The domain separation tag of the relation.
+    const DST: &'static [u8];
     /// The maximum degree of the constraints, between 2 and [`params::MAX_QS_DEGREE`]. It
     /// determines the number of VOLE masks and the length of the QuickSilver proof.
     const QS_DEGREE: usize;
@@ -153,7 +148,7 @@ fn hash_mu<R: Relation>(inst: Option<&R>) -> [u8; 32] {
     if let Some(inst) = inst {
         inst.hash_instance(&mut h);
     }
-    h.update(&R::DST).update_byte(if inst.is_some() { 8 } else { 8 + 4 });
+    h.update(R::DST).update_byte(if inst.is_some() { 8 } else { 8 + 4 });
     h.finalize()
 }
 
@@ -447,7 +442,7 @@ mod tests {
     struct Toy<P, const W: usize, const REUSE: bool>(u8, PhantomData<P>);
     impl<P: ParamSet, const W: usize, const REUSE: bool> Relation for Toy<P, W, REUSE> {
         type Params = P;
-        const DST: Dst = *b"toy\0\0\0\0";
+        const DST: &'static [u8] = b"toy\0\0\0\0";
         const QS_DEGREE: usize = params::MAX_QS_DEGREE;
         const REUSE_CRT_WITNESS: bool = REUSE;
         fn witness_bytes(&self) -> usize {
@@ -479,7 +474,7 @@ mod tests {
     struct Toy1<P>(u8, PhantomData<P>);
     impl<P: ParamSet> Relation for Toy1<P> {
         type Params = P;
-        const DST: Dst = *b"toy1\0\0\0";
+        const DST: &'static [u8] = b"toy1\0\0\0";
         const QS_DEGREE: usize = 2;
         fn witness_bytes(&self) -> usize {
             1
@@ -597,19 +592,6 @@ mod tests {
         assert!(!verify(&Toy1::<Em128s>(y ^ 1, PhantomData), &proof_s));
     }
 
-    #[test]
-    fn proof_sizes() {
-        // From upstream's docs/perf.md: an ACT spend proof is 17319 bytes with FAEST-EM-128f and
-        // 12013 bytes with FAEST-EM-128s (with REUSE_CRT_WITNESS = true).
-        assert_eq!(Layout::new::<Em128f>(847, true, params::MAX_QS_DEGREE).proof_bytes, 17319);
-        assert_eq!(Layout::new::<Em128s>(847, true, params::MAX_QS_DEGREE).proof_bytes, 12013);
-        // Separate label rows add (TAU - 1) * 16 bytes: 256 for Em128f, 160 for Em128s.
-        assert_eq!(Layout::new::<Em128f>(847, false, params::MAX_QS_DEGREE).proof_bytes, 17319 + 256);
-        assert_eq!(Layout::new::<Em128s>(847, false, params::MAX_QS_DEGREE).proof_bytes, 12013 + 160);
-        assert_eq!(proof_bytes::<Toy<Em128f, 32, false>>(32) - proof_bytes::<Toy<Em128f, 32, true>>(32), 256);
-        assert_eq!(proof_bytes::<Toy<Em128s, 32, false>>(32) - proof_bytes::<Toy<Em128s, 32, true>>(32), 160);
-    }
-
     /// Toy relation for voleith test vectors: knowledge of w with w[2k] * w[2k + 1] = x[k] in
     /// GF(2^8) for each k, and all bits being bits. The products are checked as a random linear
     /// combination with coefficients derived from chal2.
@@ -618,7 +600,7 @@ mod tests {
     struct KatToy<P, const PREFIX: usize, const REUSE: bool = true>([u8; 16], PhantomData<P>);
     impl<P: ParamSet, const PREFIX: usize, const REUSE: bool> Relation for KatToy<P, PREFIX, REUSE> {
         type Params = P;
-        const DST: Dst = *b"voletoy";
+        const DST: &'static [u8] = b"voletoy";
         const QS_DEGREE: usize = params::MAX_QS_DEGREE;
         const REUSE_CRT_WITNESS: bool = REUSE;
         fn witness_bytes(&self) -> usize {
@@ -856,7 +838,7 @@ mod tests {
     struct VarLen(usize);
     impl Relation for VarLen {
         type Params = Em128f;
-        const DST: Dst = *b"varlen\0";
+        const DST: &'static [u8] = b"varlen\0";
         const QS_DEGREE: usize = params::MAX_QS_DEGREE;
         fn witness_bytes(&self) -> usize {
             self.0

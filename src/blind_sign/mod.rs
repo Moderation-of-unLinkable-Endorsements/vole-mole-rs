@@ -21,6 +21,16 @@
 //! This is the optimized signature of Algorithm 2 of the paper [PoMFRIT], which avoids evaluating
 //! the commitment in the VOLEitH circuit.
 //!
+//! # Domain Separation
+//!
+//! The blind signature is a building block for applications such as Privacy Pass tokens.
+//! Internally, its domain separation tags identify the blind signature, not the application.
+//! Applications should add domain separation to the message that's signed.
+//!
+//! Because the issuer signs the commitment without checking any properties of the message committed
+//! to (as in the ACT and IHAT issuance proofs), PoMFRIT is especially to susceptible to attacks
+//! from key reuse. Users need to make sure to use the issuer key for PoMFRIT only.
+//!
 //! # Example
 //!
 //! ```
@@ -57,6 +67,9 @@ pub use verify::verify;
 
 use crate::circuit::add_bit_constraints;
 use crate::circuit::uov::{Combination, qs_eval_combined_public_map};
+use crate::dst::blind_sign::{
+    COMBINE as COMBINE_DST, PROOF as PROOF_DST, REFRESHER as REFRESHER_DST, SEED as SEED_DST, TARGET as TARGET_DST,
+};
 use crate::read_array;
 use crate::uov::{self, M, N, Preimage, Target};
 use crate::voleith::block::Block;
@@ -64,7 +77,7 @@ use crate::voleith::gf128::{Wide, embed8};
 use crate::voleith::hash::Shake128;
 use crate::voleith::params::{Layout, QS_CHALLENGE_BYTES};
 use crate::voleith::qs::Qs;
-use crate::voleith::{self, Binding, Dst, PROVE_SEED_BYTES, PendingProof, ProveSeed, Relation, make_dst};
+use crate::voleith::{self, Binding, PROVE_SEED_BYTES, PendingProof, ProveSeed, Relation};
 use rand_core::CryptoRng;
 
 crate::keypair::define_keypair!("An Issuer");
@@ -82,12 +95,6 @@ pub type IssueResponse = [u8; ISSUE_RESPONSE_BYTES];
 pub type ChallengeDigest = [u8; CHALLENGE_DIGEST_BYTES];
 type Refresher = [u8; REFRESHER_BYTES];
 type Seed = [u8; SEED_BYTES];
-
-const COMBINE_DST: Dst = make_dst(b"pomf", VERSION, b'l', b'0');
-const PROOF_DST: Dst = make_dst(b"pomf", VERSION, b'p', b'0');
-const REFRESHER_DST: Dst = make_dst(b"pomf", VERSION, b'r', b'0');
-const SEED_DST: Dst = make_dst(b"pomf", VERSION, b's', b'0');
-const TARGET_DST: Dst = make_dst(b"pomf", VERSION, b'h', b'0');
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -136,7 +143,7 @@ struct SigRelation<'a> {
 
 impl Relation for SigRelation<'_> {
     type Params = voleith::Em128f;
-    const DST: Dst = PROOF_DST;
+    const DST: &'static [u8] = &PROOF_DST;
     const QS_DEGREE: usize = 2;
 
     // The witness begins with the target mask r, which the Issuer can derive once it knows the

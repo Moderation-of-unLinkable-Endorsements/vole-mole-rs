@@ -41,12 +41,14 @@
 //! ```
 //! use std::collections::HashSet;
 //! use getrandom::{SysRng, rand_core::UnwrapErr};
+//! use sha2::{Digest, Sha256};
 //! use vole_mole::ihat;
 //!
 //! let mut rng = UnwrapErr(SysRng);
 //!
-//! let ctx_iss: ihat::Context = *b"epoch 2026-10-06";
-//! let ctx_red: ihat::Context = *b"moderator a.test";
+//! // Contexts are 32-byte values, for example the hash of an application-defined label.
+//! let ctx_iss: ihat::Context = Sha256::digest(b"epoch 2026-10-06").into();
+//! let ctx_red: ihat::Context = Sha256::digest(b"moderator a.test").into();
 //! let max_shows: ihat::ShowCount = 2;
 //!
 //! // Setup: Each Anchor generates a key pair and publishes its verification key.
@@ -96,16 +98,20 @@ pub use issue::{ISSUE_REQUEST_BYTES, issue_request, issue_response};
 pub use redeem::{finalize_redeem, redeem_request_bytes};
 
 use crate::circuit::keccak800::{
-    self, COMMITTED_STATES_BYTES, InputMap, OUTPUT_DEGREE, State, input_map, qs_byte, qs_input, qs_keccak,
+    self, COMMITTED_STATES_BYTES, InputMap, OUTPUT_DEGREE, State, init_state, input_map, qs_byte, qs_input, qs_keccak,
 };
 use crate::circuit::uov::{Combination, qs_eval_combined_public_map};
 use crate::circuit::{add_bit_constraints, add_output_constraints};
+use crate::dst::ihat::{
+    COM as COM_DST, DERIVE as DERIVE_DST, ISSUE_PROOF as ISSUE_PROOF_DST, ISSUE_SEED as ISSUE_SEED_DST,
+    REDEEM_COMBINE as REDEEM_COMBINE_DST, REDEEM_PROOF as REDEEM_PROOF_DST, REDEEM_SEED as REDEEM_SEED_DST,
+};
 use crate::uov::{self, M, N, Preimage};
 use crate::voleith::block::Block;
 use crate::voleith::hash::Shake128;
 use crate::voleith::params::QS_CHALLENGE_BYTES;
 use crate::voleith::qs::Qs;
-use crate::voleith::{self, Dst, PROVE_SEED_BYTES, ProveSeed, Relation, make_dst};
+use crate::voleith::{self, PROVE_SEED_BYTES, ProveSeed, Relation};
 use crate::{read_array, write_slice};
 use rand_core::CryptoRng;
 use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
@@ -116,13 +122,13 @@ type VoleithParams = voleith::Em128f;
 
 crate::keypair::define_keypair!("An Anchor");
 
-pub const VERSION: u8 = 1;
+pub const VERSION: u8 = 0;
 pub type ShowCount = u16;
 pub type ShowIndex = u16;
 const SHOW_INDEX_BYTES: usize = 2;
 const SHOW_INDEX_BITS: usize = 16;
 pub const NF_BYTES: usize = 24;
-pub const CTX_BYTES: usize = 16;
+pub const CTX_BYTES: usize = 32;
 pub const CHALLENGE_DIGEST_BYTES: usize = 32;
 const SEED_BYTES: usize = 32;
 const R_BYTES: usize = 16;
@@ -142,14 +148,6 @@ pub const PENDING_ENDORSEMENT_BYTES: usize = NF_KEY_BYTES + R_BYTES;
 type Commitment = uov::Target;
 type Opening = [u8; R_BYTES];
 type NfKey = [u8; NF_KEY_BYTES];
-
-const COM_DST: Dst = make_dst(b"mous", VERSION, b'c', b'0');
-const DERIVE_DST: Dst = make_dst(b"mous", VERSION, b'd', b'0');
-const ISSUE_PROOF_DST: Dst = make_dst(b"mous", VERSION, b'i', b'0');
-const ISSUE_SEED_DST: Dst = make_dst(b"mous", VERSION, b's', b'0');
-const REDEEM_COMBINE_DST: Dst = make_dst(b"mous", VERSION, b'l', b'0');
-const REDEEM_PROOF_DST: Dst = make_dst(b"mous", VERSION, b'r', b'0');
-const REDEEM_SEED_DST: Dst = make_dst(b"mous", VERSION, b's', b'1');
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -183,29 +181,45 @@ impl std::error::Error for Error {}
 
 // Commitments.
 
-const COM_OFF_R: usize = 7;
-const COM_OFF_CTX_ISS: usize = COM_OFF_R + 25;
+const COM_OFF_R: usize = 0;
+const COM_OFF_CTX_ISS: usize = COM_OFF_R + R_BYTES;
 const COM_OFF_NF_KEY: usize = COM_OFF_CTX_ISS + CTX_BYTES;
-const DERIVE_OFF_NF_KEY: usize = 7;
-const DERIVE_OFF_CTX_RED: usize = DERIVE_OFF_NF_KEY + 25;
+const COM_END: usize = COM_OFF_NF_KEY + NF_KEY_BYTES;
+const DERIVE_OFF_NF_KEY: usize = 0;
+const DERIVE_OFF_CTX_RED: usize = DERIVE_OFF_NF_KEY + NF_KEY_BYTES;
 const DERIVE_OFF_SHOW_INDEX: usize = DERIVE_OFF_CTX_RED + CTX_BYTES;
+const DERIVE_END: usize = DERIVE_OFF_SHOW_INDEX + SHOW_INDEX_BYTES;
 
 fn put(state: &mut State, off: usize, b: &[u8]) {
     state[off..off + b.len()].copy_from_slice(b);
 }
 
+/// The initial state of [`commit`]:
+///
+/// ```text
+/// 0       16         48       64                      96      100
+/// +-------+----------+--------+-----------------------+-------+
+/// | r     | ctx_iss  | nf_key | zeros                 | DST   |
+/// +-------+----------+--------+-----------------------+-------+
+/// ```
 fn com_state(nf_key: &NfKey, ctx_iss: &Context, r: &Opening) -> State {
-    let mut s = [0u8; 100];
-    put(&mut s, 0, &COM_DST);
+    let mut s = init_state::<COM_END>(&COM_DST);
     put(&mut s, COM_OFF_R, r);
     put(&mut s, COM_OFF_CTX_ISS, ctx_iss);
     put(&mut s, COM_OFF_NF_KEY, nf_key);
     s
 }
 
+/// The initial state of [`derive`], with the show index (`i`) encoded in little-endian:
+///
+/// ```text
+/// 0        16         48  50                          96      100
+/// +--------+----------+---+---------------------------+-------+
+/// | nf_key | ctx_red  | i | zeros                     | DST   |
+/// +--------+----------+---+---------------------------+-------+
+/// ```
 fn derive_state(nf_key: &NfKey, ctx_red: &Context, show_index: ShowIndex) -> State {
-    let mut s = [0u8; 100];
-    put(&mut s, 0, &DERIVE_DST);
+    let mut s = init_state::<DERIVE_END>(&DERIVE_DST);
     put(&mut s, DERIVE_OFF_NF_KEY, nf_key);
     put(&mut s, DERIVE_OFF_CTX_RED, ctx_red);
     put(&mut s, DERIVE_OFF_SHOW_INDEX, &show_index.to_le_bytes());

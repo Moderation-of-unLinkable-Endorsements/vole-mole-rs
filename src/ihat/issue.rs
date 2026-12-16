@@ -31,7 +31,7 @@ pub(super) struct IssueRelation<'a> {
 
 impl Relation for IssueRelation<'_> {
     type Params = VoleithParams;
-    const DST: Dst = ISSUE_PROOF_DST;
+    const DST: &'static [u8] = &ISSUE_PROOF_DST;
     const QS_DEGREE: usize = 9;
     // The witness starts with the 16-byte uniform commitment opening `r` that is never revealed
     // and is thus safe to reuse for this purpose.

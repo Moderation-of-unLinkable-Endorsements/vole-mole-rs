@@ -17,6 +17,7 @@
 use std::collections::HashSet;
 
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use super::*;
 use crate::circuit::keccak800::{NUM_COMMITTED_STATES, SEGMENT_START};
@@ -333,8 +334,8 @@ fn anchor_set_validation() {
 fn issue_negative_cases() {
     let sk = IssueKey::new(&[10u8; ISSUE_KEY_BYTES]);
     let other_sk = IssueKey::new(&[11u8; ISSUE_KEY_BYTES]);
-    let ctx_iss: Context = *b"ihat-ctx-iss-001";
-    let wrong_ctx_iss: Context = *b"ihat-ctx-iss-002";
+    let ctx_iss: Context = Sha256::digest(b"ihat-ctx-iss-001").into();
+    let wrong_ctx_iss: Context = Sha256::digest(b"ihat-ctx-iss-002").into();
 
     let (pending_endorsement, req) = issue::issue_request_with_seed(sk.verify_key(), &ctx_iss, &[12u8; SEED_BYTES]);
     assert_eq!(req.len(), ISSUE_REQUEST_BYTES);
@@ -379,10 +380,10 @@ fn redeem_negative_cases() {
     let sk1 = IssueKey::new(&[21u8; ISSUE_KEY_BYTES]);
     let sk2 = IssueKey::new(&[22u8; ISSUE_KEY_BYTES]);
 
-    let ctx_iss: Context = *b"ihat-ctx-iss-100";
-    let wrong_ctx_iss: Context = *b"ihat-ctx-iss-101";
-    let ctx_red: Context = *b"ihat-ctx-red-100";
-    let wrong_ctx_red: Context = *b"ihat-ctx-red-101";
+    let ctx_iss: Context = Sha256::digest(b"ihat-ctx-iss-100").into();
+    let wrong_ctx_iss: Context = Sha256::digest(b"ihat-ctx-iss-101").into();
+    let ctx_red: Context = Sha256::digest(b"ihat-ctx-red-100").into();
+    let wrong_ctx_red: Context = Sha256::digest(b"ihat-ctx-red-101").into();
     let cd: ChallengeDigest = [0x42; CHALLENGE_DIGEST_BYTES];
     let wrong_cd: ChallengeDigest = [0x43; CHALLENGE_DIGEST_BYTES];
 
