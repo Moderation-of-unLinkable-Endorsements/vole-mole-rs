@@ -23,12 +23,13 @@ pub(super) const ISSUE_WITNESS_BYTES: usize = ISSUE_WIT_OFF_STATES + COMMITTED_S
 const COM_TO_WIT: InputMap =
     input_map(&[(COM_OFF_R, ISSUE_WIT_OFF_R, R_BYTES), (COM_OFF_NF_KEY, ISSUE_WIT_OFF_NF_KEY, NF_KEY_BYTES)]);
 
-pub(super) struct IssueRelation {
+pub(super) struct IssueRelation<'a> {
+    vk: &'a uov::PublicKey,
     t: Commitment,
     ctx_iss: Context,
 }
 
-impl Relation for IssueRelation {
+impl Relation for IssueRelation<'_> {
     type Params = VoleithParams;
     const DST: Dst = ISSUE_PROOF_DST;
     const QS_DEGREE: usize = 9;
@@ -41,7 +42,7 @@ impl Relation for IssueRelation {
     }
 
     fn hash_instance(&self, h: &mut Shake128) {
-        h.update(&self.t).update(&self.ctx_iss);
+        h.update(self.vk.digest()).update(&self.t).update(&self.ctx_iss);
     }
 
     fn constraints<Q: Qs>(&self, q: &mut Q, _chal2: &[u8; QS_CHALLENGE_BYTES]) {
@@ -65,15 +66,18 @@ pub(super) const ISSUE_PROOF_BYTES: usize = voleith::proof_bytes::<IssueRelation
 pub const ISSUE_REQUEST_BYTES: usize = M + ISSUE_PROOF_BYTES;
 const _: () = assert!(ISSUE_PROOF_BYTES == 6864);
 
-/// Generate an issue request for the issuance context. Returns the Client's pending endorsement and
-/// the request to send to the Anchor.
-pub fn issue_request(ctx_iss: &Context, rng: &mut (impl CryptoRng + ?Sized)) -> (PendingEndorsement, Vec<u8>) {
+/// Generate an IHAT issuance request for the given Anchor and issuance context.
+pub fn issue_request(
+    vk: &VerifyKey,
+    ctx_iss: &Context,
+    rng: &mut (impl CryptoRng + ?Sized),
+) -> (PendingEndorsement, Vec<u8>) {
     let mut seed = [0u8; SEED_BYTES];
     rng.fill_bytes(&mut seed);
-    issue_request_with_seed(ctx_iss, &seed)
+    issue_request_with_seed(vk, ctx_iss, &seed)
 }
 
-pub(super) fn issue_request_with_seed(ctx_iss: &Context, seed: &Seed) -> (PendingEndorsement, Vec<u8>) {
+pub(super) fn issue_request_with_seed(vk: &VerifyKey, ctx_iss: &Context, seed: &Seed) -> (PendingEndorsement, Vec<u8>) {
     let mut x = xof(&ISSUE_SEED_DST, seed);
     let mut nf_key = [0u8; NF_KEY_BYTES];
     let mut r = [0u8; R_BYTES];
@@ -84,7 +88,8 @@ pub(super) fn issue_request_with_seed(ctx_iss: &Context, seed: &Seed) -> (Pendin
 
     let t = commit(&nf_key, ctx_iss, &r);
     let w = encode_issue_witness(&nf_key, ctx_iss, &r);
-    let proof = voleith::prove(&IssueRelation { t, ctx_iss: *ctx_iss }, &w, &rho);
+    let relation = IssueRelation { vk: vk.uov(), t, ctx_iss: *ctx_iss };
+    let proof = voleith::prove(&relation, &w, &rho);
     let mut req = Vec::with_capacity(ISSUE_REQUEST_BYTES);
     req.extend_from_slice(&t);
     req.extend_from_slice(&proof);
@@ -94,13 +99,15 @@ pub(super) fn issue_request_with_seed(ctx_iss: &Context, seed: &Seed) -> (Pendin
 /// Respond to an issue request for the issuance context with the Anchor's issuance key.
 ///
 /// Returns [`Error::InvalidRequest`] if the request has the wrong length or its proof doesn't
-/// verify for `ctx_iss`, and [`Error::SigningFailed`] if signature derivation fails.
+/// verify for `ctx_iss` and the verification key corresponding to `sk`, and
+/// [`Error::SigningFailed`] if signature derivation fails.
 pub fn issue_response(sk: &IssueKey, request: &[u8], ctx_iss: &Context) -> Result<IssueResponse, Error> {
     if request.len() != ISSUE_REQUEST_BYTES {
         return Err(Error::InvalidRequest);
     }
     let t: Commitment = request[..M].try_into().unwrap();
-    if !voleith::verify(&IssueRelation { t, ctx_iss: *ctx_iss }, &request[M..]) {
+    let relation = IssueRelation { vk: sk.verify_key().uov(), t, ctx_iss: *ctx_iss };
+    if !voleith::verify(&relation, &request[M..]) {
         return Err(Error::InvalidRequest);
     }
     sk.derive_preimage(&t).map_err(|_| Error::SigningFailed)

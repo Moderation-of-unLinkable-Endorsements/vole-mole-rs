@@ -102,7 +102,7 @@ fn generate_kat() -> Value {
         let sks: Vec<IssueKey> = key_bytes.iter().map(IssueKey::new).collect();
         let anchors = AnchorSet::new(sks.iter().map(|sk| sk.verify_key())).unwrap();
 
-        let (pending_endorsement, request) = issue::issue_request_with_seed(&ctx_iss, &seed);
+        let (pending_endorsement, request) = issue::issue_request_with_seed(sks[issuer].verify_key(), &ctx_iss, &seed);
         let response = issue_response(&sks[issuer], &request, &ctx_iss).expect("issue proof verifies");
         let (nf_key, r) = (pending_endorsement.nf_key, pending_endorsement.r);
         let endorsement =
@@ -215,7 +215,7 @@ fn anchor_set(sks: &[IssueKey]) -> AnchorSet<'_> {
 /// Issue an endorsement from `issuer`.
 fn issue_endorsement(issuer: &IssueKey) -> Endorsement {
     let ctx_iss: Context = filled(0x10);
-    let (pending_endorsement, req) = issue::issue_request_with_seed(&ctx_iss, &filled(0x50));
+    let (pending_endorsement, req) = issue::issue_request_with_seed(issuer.verify_key(), &ctx_iss, &filled(0x50));
     let resp = issue_response(issuer, &req, &ctx_iss).unwrap();
     pending_endorsement.finalize_issue(issuer.verify_key(), &resp).unwrap()
 }
@@ -336,7 +336,7 @@ fn issue_negative_cases() {
     let ctx_iss: Context = *b"ihat-ctx-iss-001";
     let wrong_ctx_iss: Context = *b"ihat-ctx-iss-002";
 
-    let (pending_endorsement, req) = issue::issue_request_with_seed(&ctx_iss, &[12u8; SEED_BYTES]);
+    let (pending_endorsement, req) = issue::issue_request_with_seed(sk.verify_key(), &ctx_iss, &[12u8; SEED_BYTES]);
     assert_eq!(req.len(), ISSUE_REQUEST_BYTES);
 
     // Malformed request lengths.
@@ -348,6 +348,9 @@ fn issue_negative_cases() {
 
     // Wrong issuance context.
     assert_eq!(issue_response(&sk, &req, &wrong_ctx_iss), Err(Error::InvalidRequest));
+
+    // A different Anchor in the same issuance context cannot accept the request.
+    assert_eq!(issue_response(&other_sk, &req, &ctx_iss), Err(Error::InvalidRequest));
 
     // Commitment and proof byte tampering.
     for pos in [0, M - 1, M, M + issue::ISSUE_PROOF_BYTES / 2, ISSUE_REQUEST_BYTES - 1] {
@@ -383,7 +386,7 @@ fn redeem_negative_cases() {
     let cd: ChallengeDigest = [0x42; CHALLENGE_DIGEST_BYTES];
     let wrong_cd: ChallengeDigest = [0x43; CHALLENGE_DIGEST_BYTES];
 
-    let (pending_endorsement, req) = issue::issue_request_with_seed(&ctx_iss, &[23u8; SEED_BYTES]);
+    let (pending_endorsement, req) = issue::issue_request_with_seed(sk1.verify_key(), &ctx_iss, &[23u8; SEED_BYTES]);
     let resp = issue_response(&sk1, &req, &ctx_iss).expect("valid issue");
     let endorsement = pending_endorsement.finalize_issue(sk1.verify_key(), &resp).expect("valid finalize");
 
@@ -440,7 +443,7 @@ fn test_fixture() -> (Vec<IssueKey>, Context, Context, ChallengeDigest, Endorsem
     let ctx_red: Context = filled(0x22);
     let cd: ChallengeDigest = filled(0x33);
     let sks: Vec<IssueKey> = (0..3).map(|u| IssueKey::new(&filled(0x60 + u))).collect();
-    let (pending_endorsement, req) = issue::issue_request_with_seed(&ctx_iss, &filled(0x44));
+    let (pending_endorsement, req) = issue::issue_request_with_seed(sks[1].verify_key(), &ctx_iss, &filled(0x44));
     let resp = issue_response(&sks[1], &req, &ctx_iss).unwrap();
     let endorsement = pending_endorsement.finalize_issue(sks[1].verify_key(), &resp).unwrap();
     (sks, ctx_iss, ctx_red, cd, endorsement)
@@ -727,7 +730,7 @@ fn serialization_roundtrip_and_validation() {
 
     // PendingEndorsement roundtrip, redacted Debug, length checks, and tamper detection.
     assert_eq!(PENDING_ENDORSEMENT_BYTES, 32);
-    let (pending_endorsement, req) = issue::issue_request_with_seed(&ctx_iss, &[0x55; SEED_BYTES]);
+    let (pending_endorsement, req) = issue::issue_request_with_seed(vk, &ctx_iss, &[0x55; SEED_BYTES]);
     assert_eq!(format!("{pending_endorsement:?}"), "PendingEndorsement { .. }");
     let pending_endorsement_bytes = pending_endorsement.to_bytes();
     assert_eq!(

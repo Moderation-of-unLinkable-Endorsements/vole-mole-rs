@@ -90,7 +90,7 @@ fn generate_kat() -> Value {
     for (i, kat) in kat_cases().iter().enumerate() {
         let sk = IssueKey::new(&kat.issuer_sk);
         let vk = sk.verify_key();
-        let (pending_credential, request) = issue::issue_request_with_seed(&kat.ctx_cred, &kat.issue_seed);
+        let (pending_credential, request) = issue::issue_request_with_seed(vk, &kat.ctx_cred, &kat.issue_seed);
         let response = issue_response(&sk, &request, &kat.ctx_cred, kat.t_init)
             .unwrap_or_else(|e| panic!("issuance proof of case {i} verifies: {e}"));
         let (nf, r) = (pending_credential.nf, pending_credential.r);
@@ -175,7 +175,7 @@ fn act_kat_is_generated() {
 }
 
 fn issue_credential(sk: &IssueKey, initial_balance: Balance, ctx_cred: &Context, seed_byte: u8) -> Credential {
-    let (pending_credential, req) = issue::issue_request_with_seed(ctx_cred, &[seed_byte; SEED_BYTES]);
+    let (pending_credential, req) = issue::issue_request_with_seed(sk.verify_key(), ctx_cred, &[seed_byte; SEED_BYTES]);
     let resp = issue_response(sk, &req, ctx_cred, initial_balance).expect("valid issue request");
     pending_credential.finalize_issue(sk.verify_key(), &resp).expect("valid issue response")
 }
@@ -189,7 +189,7 @@ fn moderator_assigns_initial_balance() {
 
     // The same request can be answered with any initial balance, including 0.
     for initial_balance in [0, 1, 10, Balance::MAX] {
-        let (pending_credential, req) = issue::issue_request_with_seed(&ctx, &[2u8; SEED_BYTES]);
+        let (pending_credential, req) = issue::issue_request_with_seed(vk, &ctx, &[2u8; SEED_BYTES]);
         let resp = issue_response(&sk, &req, &ctx, initial_balance).expect("valid issue request");
         let credential = pending_credential.finalize_issue(vk, &resp).expect("valid issue response");
         assert_eq!((credential.t, credential.x), (0, initial_balance));
@@ -215,7 +215,7 @@ fn issue_negative_cases() {
     let wrong_ctx: Context = *b"act-ctx-iss-0002";
     let initial_balance = 100;
 
-    let (pending_credential, req) = issue::issue_request_with_seed(&ctx, &[12u8; SEED_BYTES]);
+    let (pending_credential, req) = issue::issue_request_with_seed(sk.verify_key(), &ctx, &[12u8; SEED_BYTES]);
     assert_eq!(req.len(), ISSUE_REQUEST_BYTES);
 
     // Malformed request lengths.
@@ -227,6 +227,9 @@ fn issue_negative_cases() {
 
     // Wrong credential context.
     assert_eq!(issue_response(&sk, &req, &wrong_ctx, initial_balance), Err(Error::InvalidRequest));
+
+    // A different Moderator in the same credential context cannot accept the request.
+    assert_eq!(issue_response(&other_sk, &req, &ctx, initial_balance), Err(Error::InvalidRequest));
 
     // Commitment and proof byte tampering.
     for pos in
@@ -440,7 +443,7 @@ fn serialization_roundtrip_and_validation() {
     // PendingCredential roundtrip, redacted Debug, validation, and tamper detection.
     assert_eq!(PENDING_CREDENTIAL_BYTES, 40);
     assert_eq!(PENDING_SPEND_BYTES, 48);
-    let (pending_credential, req) = issue::issue_request_with_seed(&ctx_cred, &[0x33; SEED_BYTES]);
+    let (pending_credential, req) = issue::issue_request_with_seed(vk, &ctx_cred, &[0x33; SEED_BYTES]);
     assert_eq!(format!("{pending_credential:?}"), "PendingCredential { .. }");
     let pending_credential_bytes = pending_credential.to_bytes();
     assert_eq!(

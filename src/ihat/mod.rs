@@ -63,7 +63,7 @@
 //! // Issue.
 //! //
 //! // Client: Request an endorsement from Anchor 1.
-//! let (pending_endorsement, request) = ihat::issue_request(&ctx_iss, &mut rng);
+//! let (pending_endorsement, request) = ihat::issue_request(&anchor_vks[1], &ctx_iss, &mut rng);
 //! // Anchor: Respond to a valid request.
 //! let response = ihat::issue_response(&anchor_sks[1], &request, &ctx_iss).expect("valid request");
 //! // Client: Finalize the endorsement.
