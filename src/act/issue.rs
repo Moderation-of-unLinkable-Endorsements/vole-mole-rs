@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Issuance of credentials with an initial credit assigned by the Moderator.
+//! Issuance of credentials with an initial balance assigned by the Moderator.
 
 use super::*;
 
@@ -87,7 +87,7 @@ pub(super) fn issue_request_with_seed(ctx_cred: &Context, seed: &Seed) -> (Pendi
 }
 
 /// Respond to an issue request for the credential context with the Moderator's issuance key,
-/// assigning the credential an initial balance of `initial_credits`.
+/// assigning the credential an initial balance of `initial_balance`.
 ///
 /// Returns [`Error::InvalidRequest`] if the request has the wrong length or its proof doesn't
 /// verify for `ctx_cred`, and [`Error::SigningFailed`] if signature derivation fails.
@@ -95,7 +95,7 @@ pub fn issue_response(
     sk: &IssueKey,
     request: &[u8],
     ctx_cred: &Context,
-    initial_credits: Credits,
+    initial_balance: Balance,
 ) -> Result<IssueResponse, Error> {
     if request.len() != ISSUE_REQUEST_BYTES {
         return Err(Error::InvalidRequest);
@@ -104,29 +104,29 @@ pub fn issue_response(
     if !voleith::verify(&IssueRelation { c, ctx_cred: *ctx_cred }, &request[COMMITMENT_BYTES..]) {
         return Err(Error::InvalidRequest);
     }
-    let s = sk.derive_preimage(&tag(&c, initial_credits)).map_err(|_| Error::SigningFailed)?;
+    let s = sk.derive_preimage(&tag(&c, initial_balance)).map_err(|_| Error::SigningFailed)?;
     let mut response = [0u8; ISSUE_RESPONSE_BYTES];
-    response[..CREDIT_BYTES].copy_from_slice(&initial_credits.to_le_bytes());
-    response[CREDIT_BYTES..].copy_from_slice(&s);
+    response[..BALANCE_BYTES].copy_from_slice(&initial_balance.to_le_bytes());
+    response[BALANCE_BYTES..].copy_from_slice(&s);
     Ok(response)
 }
 
 impl PendingCredential {
     /// Finalize issuance with the Moderator's verification key. The credential's
-    /// [`balance`](Credential::balance) is the initial number of credits assigned by the Moderator.
+    /// [`balance`](Credential::balance) is the initial balance assigned by the Moderator.
     ///
     /// Returns [`Error::InvalidResponse`] if `response` has the wrong length or isn't a valid
-    /// signature of the Client's commitment and the initial credits under `vk`. The pending
+    /// signature of the Client's commitment and the initial balance under `vk`. The pending
     /// credential is left intact so the caller can retry with a valid response.
     pub fn finalize_issue(&self, vk: &VerifyKey, response: &[u8]) -> Result<Credential, Error> {
         if response.len() != ISSUE_RESPONSE_BYTES {
             return Err(Error::InvalidResponse);
         }
-        let initial_credits = u64::from_le_bytes(response[..CREDIT_BYTES].try_into().unwrap());
-        let s: Preimage = response[CREDIT_BYTES..].try_into().unwrap();
-        if vk.uov().eval(&s) != tag(&self.c, initial_credits) {
+        let initial_balance = u64::from_le_bytes(response[..BALANCE_BYTES].try_into().unwrap());
+        let s: Preimage = response[BALANCE_BYTES..].try_into().unwrap();
+        if vk.uov().eval(&s) != tag(&self.c, initial_balance) {
             return Err(Error::InvalidResponse);
         }
-        Ok(Credential { nf: self.nf, t: 0, r: self.r, x: initial_credits, s })
+        Ok(Credential { nf: self.nf, t: 0, r: self.r, x: initial_balance, s })
     }
 }

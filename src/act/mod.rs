@@ -14,11 +14,11 @@
 
 //! VOLE-ACT: An Anonymous Credit Token (ACT) from VOLE-in-the-Head and UOV.
 //!
-//! An ACT is a moderator credential: a Client obtains a credential holding an initial number of
-//! credits that the Moderator assigns. Spending credits consumes the credential and returns an
-//! updated credential with the new balance. The Moderator learns how many credits were spent, but
-//! not the balance, and can't link spends to each other or to issuance. The Moderator can also
-//! refund credits into the updated credential.
+//! An ACT is a moderator credential: a Client obtains a credential holding an initial balance
+//! assigned by the Moderator. Spending from a credential consumes it and returns an updated
+//! credential with the new balance. The Moderator learns the amount spent, but not the balance,
+//! and can't link spends to each other or to issuance. The Moderator can also refund an amount
+//! into the updated credential.
 //!
 //! Credentials are bound to a credential context `ctx_cred`, for example to limit the epoch in
 //! which they were issued. Contexts are application-defined 16-byte values that the parties agree
@@ -53,7 +53,7 @@
 //! //
 //! // Client: Request a credential.
 //! let (pending_credential, request) = act::issue_request(&ctx_cred, &mut rng);
-//! // Moderator: Respond to a valid request, assigning 100 credits.
+//! // Moderator: Respond to a valid request, assigning an initial balance of 100.
 //! let response = act::issue_response(&sk, &request, &ctx_cred, 100).expect("valid request");
 //! // Client: Finalize the credential.
 //! let credential = pending_credential.finalize_issue(vk, &response).unwrap();
@@ -63,11 +63,10 @@
 //! //
 //! // Client and Moderator agree on the digest of the challenge that triggered the spend.
 //! let challenge_digest = [1; act::CHALLENGE_DIGEST_BYTES];
-//! // Client: Request to spend 30 credits.
+//! // Client: Request to spend 30.
 //! let (pending_spend, request) =
 //!     credential.spend_request(vk, 30, &ctx_cred, &challenge_digest, &mut rng).unwrap();
-//! // Moderator: Accept a valid spend of the expected price, record the nullifier, and refund 5
-//! // credits.
+//! // Moderator: Accept a valid spend of the expected amount, record the nullifier, and refund 5.
 //! let pending_refund = act::verify_spend(vk, &request, &ctx_cred, &challenge_digest).expect("valid request");
 //! assert_eq!(pending_refund.spend_amount(), 30);
 //! assert!(spent.insert(*pending_refund.nullifier()));
@@ -108,9 +107,9 @@ type VoleithParams = voleith::Em128f;
 crate::keypair::define_keypair!("A Moderator");
 
 pub const VERSION: u8 = 0;
-pub type Credits = u64;
-const CREDIT_BYTES: usize = 8;
-const CREDIT_BITS: usize = 64;
+pub type Balance = u64;
+const BALANCE_BYTES: usize = 8;
+const BALANCE_BITS: usize = 64;
 pub const NF_BYTES: usize = 24;
 pub const CTX_BYTES: usize = 16;
 pub const CHALLENGE_DIGEST_BYTES: usize = 32;
@@ -124,15 +123,15 @@ pub type ChallengeDigest = [u8; CHALLENGE_DIGEST_BYTES];
 type Seed = [u8; SEED_BYTES];
 type Commitment = [u8; COMMITMENT_BYTES];
 /// Length of an issue response.
-pub const ISSUE_RESPONSE_BYTES: usize = CREDIT_BYTES + N;
+pub const ISSUE_RESPONSE_BYTES: usize = BALANCE_BYTES + N;
 pub type IssueResponse = [u8; ISSUE_RESPONSE_BYTES];
 pub type SpendResponse = [u8; SPEND_RESPONSE_BYTES];
 /// Length of a serialized [`Credential`].
-pub const CREDENTIAL_BYTES: usize = NF_BYTES + CREDIT_BYTES + R_BYTES + CREDIT_BYTES + N;
+pub const CREDENTIAL_BYTES: usize = NF_BYTES + BALANCE_BYTES + R_BYTES + BALANCE_BYTES + N;
 /// Length of a serialized [`PendingCredential`].
 pub const PENDING_CREDENTIAL_BYTES: usize = NF_BYTES + R_BYTES;
 /// Length of a serialized [`PendingSpend`].
-pub const PENDING_SPEND_BYTES: usize = NF_BYTES + CREDIT_BYTES + R_BYTES;
+pub const PENDING_SPEND_BYTES: usize = NF_BYTES + BALANCE_BYTES + R_BYTES;
 type Opening = [u8; R_BYTES];
 
 const COM_DST: Dst = make_dst(b"rata", VERSION, b'c', b'0');
@@ -160,7 +159,7 @@ impl core::fmt::Display for Error {
         f.write_str(match self {
             Error::WrongModerator => "VOLE-ACT: credential wasn't issued by this Moderator for this credential context",
             Error::InsufficientBalance => "VOLE-ACT: insufficient balance",
-            Error::ChangeOverflow => "VOLE-ACT: change exceeds the largest credit value",
+            Error::ChangeOverflow => "VOLE-ACT: change exceeds the largest balance value",
             Error::InvalidRequest => "VOLE-ACT: invalid request",
             Error::InvalidResponse => "VOLE-ACT: invalid response",
             Error::SigningFailed => "VOLE-ACT: failed to derive signature",
@@ -176,37 +175,37 @@ impl std::error::Error for Error {}
 const COM_OFF_R: usize = 7;
 const COM_OFF_CTX: usize = COM_OFF_R + 25;
 const COM_OFF_T: usize = COM_OFF_CTX + CTX_BYTES;
-const COM_OFF_NF: usize = COM_OFF_T + CREDIT_BYTES;
+const COM_OFF_NF: usize = COM_OFF_T + BALANCE_BYTES;
 const TAG_OFF_C: usize = 7 + 25;
 const TAG_OFF_X: usize = TAG_OFF_C + COMMITMENT_BYTES;
 
-fn com_state(nf: &Nullifier, ctx_cred: &Context, t: Credits, r: &Opening) -> State {
+fn com_state(nf: &Nullifier, ctx_cred: &Context, t: Balance, r: &Opening) -> State {
     let mut s = [0u8; 100];
     s[..7].copy_from_slice(&COM_DST);
     s[COM_OFF_R..][..R_BYTES].copy_from_slice(r);
     s[COM_OFF_CTX..][..CTX_BYTES].copy_from_slice(ctx_cred);
-    s[COM_OFF_T..][..CREDIT_BYTES].copy_from_slice(&t.to_le_bytes());
+    s[COM_OFF_T..][..BALANCE_BYTES].copy_from_slice(&t.to_le_bytes());
     s[COM_OFF_NF..][..NF_BYTES].copy_from_slice(nf);
     s
 }
 
-fn tag_state(c: &Commitment, x: Credits) -> State {
+fn tag_state(c: &Commitment, x: Balance) -> State {
     let mut s = [0u8; 100];
     s[..7].copy_from_slice(&TAG_DST);
     s[TAG_OFF_C..][..COMMITMENT_BYTES].copy_from_slice(c);
-    s[TAG_OFF_X..][..CREDIT_BYTES].copy_from_slice(&x.to_le_bytes());
+    s[TAG_OFF_X..][..BALANCE_BYTES].copy_from_slice(&x.to_le_bytes());
     s
 }
 
 /// The commitment to a credential's state: a prefix of Keccak-p[800, 12], the permutation of
 /// [MiniSHAKE](https://eprint.iacr.org/2026/2363), applied to the encoded state.
-fn commit(nf: &Nullifier, ctx_cred: &Context, t: Credits, r: &Opening) -> Commitment {
+fn commit(nf: &Nullifier, ctx_cred: &Context, t: Balance, r: &Opening) -> Commitment {
     keccak800::keccak_p800(com_state(nf, ctx_cred, t, r))[..COMMITMENT_BYTES].try_into().unwrap()
 }
 
 /// The UOV target signed for a commitment and refund: a prefix of Keccak-p[800, 12] (the
 /// MiniSHAKE permutation) applied to the encoded commitment and refund.
-fn tag(c: &Commitment, x: Credits) -> uov::Target {
+fn tag(c: &Commitment, x: Balance) -> uov::Target {
     keccak800::keccak_p800(tag_state(c, x))[..M].try_into().unwrap()
 }
 
@@ -224,16 +223,16 @@ fn expand_seed(dst: &[u8], seed: &Seed) -> (Nullifier, Opening, ProveSeed) {
 }
 
 /// A VOLE-ACT credential with a spendable [`balance`](Credential::balance). A newly issued
-/// credential starts with the credits assigned by the Moderator; an updated credential's balance
-/// includes any refund.
+/// credential starts with the initial balance assigned by the Moderator; an updated credential's
+/// balance includes any refund.
 ///
 /// Each credential can only be spent once: after sending a spend request, keep the credential only
 /// as long as needed to retry sending the same request (see [`Credential::spend_request`]).
 pub struct Credential {
     nf: Nullifier,
-    t: Credits,
+    t: Balance,
     r: Opening,
-    x: Credits,
+    x: Balance,
     s: Preimage,
 }
 
@@ -265,7 +264,7 @@ impl core::fmt::Debug for PendingCredential {
 /// would produce a duplicate copy of a one-shot [`Credential`].
 pub struct PendingSpend {
     nf: Nullifier,
-    t: Credits,
+    t: Balance,
     r: Opening,
     c: Commitment,
 }
@@ -283,7 +282,7 @@ impl core::fmt::Debug for PendingSpend {
 #[derive(Debug, PartialEq, Eq)]
 pub struct PendingRefund {
     nf: Nullifier,
-    d: Credits,
+    d: Balance,
     c_next: Commitment,
     vk_digest: [u8; uov::PUBLIC_KEY_DIGEST_BYTES],
 }
@@ -294,19 +293,19 @@ impl PendingRefund {
         &self.nf
     }
 
-    /// The number of credits spent.
-    pub fn spend_amount(&self) -> Credits {
+    /// The amount spent.
+    pub fn spend_amount(&self) -> Balance {
         self.d
     }
 }
 
 impl Credential {
     /// The total balance available to spend, including any refund, or `None` if the balance
-    /// exceeds `Credits::MAX`.
+    /// exceeds `Balance::MAX`.
     ///
-    /// When this returns `None`, a spend must spend enough credits that the remaining change fits
-    /// in [`Credits`]; otherwise [`Credential::spend_request`] returns [`Error::ChangeOverflow`].
-    pub fn balance(&self) -> Option<Credits> {
+    /// When this returns `None`, a spend must spend enough that the remaining change fits in
+    /// [`Balance`]; otherwise [`Credential::spend_request`] returns [`Error::ChangeOverflow`].
+    pub fn balance(&self) -> Option<Balance> {
         self.t.checked_add(self.x)
     }
 

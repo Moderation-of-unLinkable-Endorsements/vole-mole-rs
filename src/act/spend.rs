@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Spending credit from a credential, and issuance of the updated credential.
+//! Spending from a credential, and issuance of the updated credential.
 
 use subtle::ConstantTimeEq;
 
@@ -21,33 +21,33 @@ use subtle::Choice;
 
 const SPEND_WIT_OFF_R: usize = 0;
 const SPEND_WIT_OFF_T: usize = SPEND_WIT_OFF_R + R_BYTES;
-const SPEND_WIT_OFF_X: usize = SPEND_WIT_OFF_T + CREDIT_BYTES;
-const SPEND_WIT_OFF_C: usize = SPEND_WIT_OFF_X + CREDIT_BYTES;
+const SPEND_WIT_OFF_X: usize = SPEND_WIT_OFF_T + BALANCE_BYTES;
+const SPEND_WIT_OFF_C: usize = SPEND_WIT_OFF_X + BALANCE_BYTES;
 const SPEND_WIT_OFF_NF_NEXT: usize = SPEND_WIT_OFF_C + COMMITMENT_BYTES;
 const SPEND_WIT_OFF_T_NEXT: usize = SPEND_WIT_OFF_NF_NEXT + NF_BYTES;
-const SPEND_WIT_OFF_R_NEXT: usize = SPEND_WIT_OFF_T_NEXT + CREDIT_BYTES;
+const SPEND_WIT_OFF_R_NEXT: usize = SPEND_WIT_OFF_T_NEXT + BALANCE_BYTES;
 const SPEND_WIT_OFF_S: usize = SPEND_WIT_OFF_R_NEXT + R_BYTES;
 const SPEND_WIT_OFF_K1: usize = SPEND_WIT_OFF_S + N;
-const SPEND_WIT_OFF_K2: usize = SPEND_WIT_OFF_K1 + CREDIT_BYTES;
-const SPEND_WIT_OFF_COM_STATES: usize = SPEND_WIT_OFF_K2 + CREDIT_BYTES;
+const SPEND_WIT_OFF_K2: usize = SPEND_WIT_OFF_K1 + BALANCE_BYTES;
+const SPEND_WIT_OFF_COM_STATES: usize = SPEND_WIT_OFF_K2 + BALANCE_BYTES;
 const SPEND_WIT_OFF_TAG_STATES: usize = SPEND_WIT_OFF_COM_STATES + COMMITTED_STATES_BYTES;
 const SPEND_WIT_OFF_COM_NEXT_STATES: usize = SPEND_WIT_OFF_TAG_STATES + COMMITTED_STATES_BYTES;
 pub(super) const SPEND_WITNESS_BYTES: usize = SPEND_WIT_OFF_COM_NEXT_STATES + COMMITTED_STATES_BYTES;
 
 const SPEND_COM_TO_WIT: InputMap =
-    input_map(&[(COM_OFF_R, SPEND_WIT_OFF_R, R_BYTES), (COM_OFF_T, SPEND_WIT_OFF_T, CREDIT_BYTES)]);
+    input_map(&[(COM_OFF_R, SPEND_WIT_OFF_R, R_BYTES), (COM_OFF_T, SPEND_WIT_OFF_T, BALANCE_BYTES)]);
 const SPEND_TAG_TO_WIT: InputMap =
-    input_map(&[(TAG_OFF_C, SPEND_WIT_OFF_C, COMMITMENT_BYTES), (TAG_OFF_X, SPEND_WIT_OFF_X, CREDIT_BYTES)]);
+    input_map(&[(TAG_OFF_C, SPEND_WIT_OFF_C, COMMITMENT_BYTES), (TAG_OFF_X, SPEND_WIT_OFF_X, BALANCE_BYTES)]);
 const SPEND_COM_NEXT_TO_WIT: InputMap = input_map(&[
     (COM_OFF_NF, SPEND_WIT_OFF_NF_NEXT, NF_BYTES),
-    (COM_OFF_T, SPEND_WIT_OFF_T_NEXT, CREDIT_BYTES),
+    (COM_OFF_T, SPEND_WIT_OFF_T_NEXT, BALANCE_BYTES),
     (COM_OFF_R, SPEND_WIT_OFF_R_NEXT, R_BYTES),
 ]);
 
 /// The carries k_1..k_64 of a + b, with k_(i+1) at bit i.
 fn carries(a: u64, b: u64) -> u64 {
     let (mut k, mut out) = (0u64, 0u64);
-    for i in 0..CREDIT_BITS {
+    for i in 0..BALANCE_BITS {
         let (ai, bi) = ((a >> i) & 1, (b >> i) & 1);
         k = (ai & bi) | (ai & k) | (bi & k);
         out |= k << i;
@@ -56,15 +56,15 @@ fn carries(a: u64, b: u64) -> u64 {
 }
 
 /// Ripple-carry adder over committed bits, with carries from the witness. Returns 65 sum bits.
-fn add_credits<Q: Qs>(
+fn add_balances<Q: Qs>(
     q: &mut Q,
     a: impl Fn(&Q, usize) -> Q::Bit<1>,
     b: impl Fn(&Q, usize) -> Q::Bit<1>,
     wit_off_carries: usize,
 ) -> Vec<Q::Bit<1>> {
-    let mut sum = Vec::with_capacity(CREDIT_BITS + 1);
+    let mut sum = Vec::with_capacity(BALANCE_BITS + 1);
     let mut k = q.bit_const::<1>(false);
-    for i in 0..CREDIT_BITS {
+    for i in 0..BALANCE_BITS {
         let (ai, bi) = (a(q, i), b(q, i));
         sum.push(q.bit_add(&q.bit_add(&ai, &bi), &k));
         let next = q.witness_bit(8 * wit_off_carries + i);
@@ -84,7 +84,7 @@ fn add_credits<Q: Qs>(
 pub(super) struct SpendRelation<'a> {
     vk: &'a uov::PublicKey,
     nf: Nullifier,
-    d: Credits,
+    d: Balance,
     c_next: Commitment,
     ctx_cred: Context,
     challenge_digest: ChallengeDigest,
@@ -115,9 +115,9 @@ impl Relation for SpendRelation<'_> {
         add_bit_constraints(q, 8 * SPEND_WITNESS_BYTES);
 
         let wit = |off: usize| move |q: &Q, i: usize| q.witness_bit(8 * off + i);
-        let sum1 = add_credits(q, wit(SPEND_WIT_OFF_T), wit(SPEND_WIT_OFF_X), SPEND_WIT_OFF_K1);
+        let sum1 = add_balances(q, wit(SPEND_WIT_OFF_T), wit(SPEND_WIT_OFF_X), SPEND_WIT_OFF_K1);
         let d = self.d;
-        let sum2 = add_credits(
+        let sum2 = add_balances(
             q,
             wit(SPEND_WIT_OFF_T_NEXT),
             move |q: &Q, i| q.bit_const::<1>((d >> i) & 1 == 1),
@@ -163,16 +163,16 @@ impl Relation for SpendRelation<'_> {
 
 pub(super) struct SpendState {
     pub(super) nf: Nullifier,
-    pub(super) t: Credits,
+    pub(super) t: Balance,
     pub(super) r: Opening,
-    pub(super) x: Credits,
+    pub(super) x: Balance,
     pub(super) s: Preimage,
     pub(super) nf_next: Nullifier,
-    pub(super) t_next: Credits,
+    pub(super) t_next: Balance,
     pub(super) r_next: Opening,
 }
 
-pub(super) fn encode_spend_witness(st: &SpendState, d: Credits, ctx_cred: &Context) -> Vec<u8> {
+pub(super) fn encode_spend_witness(st: &SpendState, d: Balance, ctx_cred: &Context) -> Vec<u8> {
     let mut w = vec![0u8; SPEND_WITNESS_BYTES];
     let mut put = |off: usize, b: &[u8]| w[off..off + b.len()].copy_from_slice(b);
     let com_in = com_state(&st.nf, ctx_cred, st.t, &st.r);
@@ -197,39 +197,40 @@ pub(super) fn encode_spend_witness(st: &SpendState, d: Credits, ctx_cred: &Conte
 }
 
 pub(super) const SPEND_PROOF_BYTES: usize = voleith::proof_bytes::<SpendRelation>(SPEND_WITNESS_BYTES);
-pub const SPEND_REQUEST_BYTES: usize = NF_BYTES + CREDIT_BYTES + COMMITMENT_BYTES + SPEND_PROOF_BYTES;
-pub const SPEND_RESPONSE_BYTES: usize = CREDIT_BYTES + N;
+pub const SPEND_REQUEST_BYTES: usize = NF_BYTES + BALANCE_BYTES + COMMITMENT_BYTES + SPEND_PROOF_BYTES;
+pub const SPEND_RESPONSE_BYTES: usize = BALANCE_BYTES + N;
 const _: () = assert!(SPEND_PROOF_BYTES == 17319);
 
 const REQ_OFF_D: usize = NF_BYTES;
-const REQ_OFF_C_NEXT: usize = REQ_OFF_D + CREDIT_BYTES;
+const REQ_OFF_C_NEXT: usize = REQ_OFF_D + BALANCE_BYTES;
 const REQ_OFF_PROOF: usize = REQ_OFF_C_NEXT + COMMITMENT_BYTES;
 
 impl Credential {
-    /// Generate a request to spend `d` of the credential's credits, where the credential was issued
-    /// by the Moderator with verification key `vk` for the credential context. `challenge_digest`
-    /// binds the challenge that triggered the spend to the proof; [`verify_spend`] must be called
-    /// with the same digest. Returns the pending spend and the request to send to the Moderator.
+    /// Generate a request to spend `d` from the credential's balance, where the credential was
+    /// issued by the Moderator with verification key `vk` for the credential context.
+    /// `challenge_digest` binds the challenge that triggered the spend to the proof;
+    /// [`verify_spend`] must be called with the same digest. Returns the pending spend and the
+    /// request to send to the Moderator.
     ///
     /// The request reveals the credential's nullifier, so once a request has been sent the
     /// credential must not be used for another spend request; doing so links the requests and will
     /// be rejected by the Moderator as a double spend. Keep the credential only as long as needed
     /// to retry sending the same request.
     ///
-    /// Note that `d == 0` is permitted by the spend circuit (a zero-credit spend refreshes the
-    /// credential and folds any pending refund into its credit balance); Moderators that do not
-    /// wish to allow zero-credit spends must reject `d == 0`.
+    /// Note that `d == 0` is permitted by the spend circuit (a zero-amount spend refreshes the
+    /// credential and folds any pending refund into its balance); Moderators that do not wish to
+    /// allow zero-amount spends must reject `d == 0`.
     ///
     /// Returns:
     /// - [`Error::WrongModerator`] if the credential wasn't issued by `vk` for `ctx_cred`,
     /// - [`Error::InsufficientBalance`] if `d` exceeds the credential's balance (including any
     ///   refund),
     /// - [`Error::ChangeOverflow`] if the change left over after applying the spend and refund
-    ///   exceeds [`Credits::MAX`].
+    ///   exceeds [`Balance::MAX`].
     pub fn spend_request(
         &self,
         vk: &VerifyKey,
-        d: Credits,
+        d: Balance,
         ctx_cred: &Context,
         challenge_digest: &ChallengeDigest,
         rng: &mut (impl CryptoRng + ?Sized),
@@ -242,7 +243,7 @@ impl Credential {
     pub(super) fn spend_request_with_seed(
         &self,
         vk: &VerifyKey,
-        d: Credits,
+        d: Balance,
         ctx_cred: &Context,
         challenge_digest: &ChallengeDigest,
         seed: &Seed,
@@ -283,18 +284,18 @@ impl Credential {
 
 /// Verify a spend request with the Moderator's verification key: check the spend proof for the
 /// given key, credential context, and challenge digest. On success, returns the [`PendingRefund`]
-/// holding the nullifier of the spent credential, the number of credits spent, and the state needed
-/// to respond with [`PendingRefund::issue_refund`].
+/// holding the nullifier of the spent credential, the amount spent, and the state needed to
+/// respond with [`PendingRefund::issue_refund`].
 ///
 /// Returns [`Error::InvalidRequest`] if the request has the wrong length or its proof doesn't
 /// verify (including if `ctx_cred` or `challenge_digest` doesn't match).
 ///
 /// Note that `d == 0` satisfies the spend circuit; callers must enforce `d > 0` or
-/// `d == expected_price` as required by the application.
+/// `d == expected_amount` as required by the application.
 ///
-/// It's the caller's responsibility to check that the number of credits spent is what it expects,
-/// to record the nullifier of every credential spent under this key and credential context, and to
-/// reject a request whose nullifier it has already recorded. Records must be kept for as long as
+/// It's the caller's responsibility to check that the amount spent is what it expects, to record
+/// the nullifier of every credential spent under this key and credential context, and to reject a
+/// request whose nullifier it has already recorded. Records must be kept for as long as
 /// credentials for this key and credential context are accepted. The nullifier may be recorded once
 /// this function succeeds, before calling [`PendingRefund::issue_refund`].
 pub fn verify_spend(
@@ -327,14 +328,14 @@ impl PendingRefund {
     /// Returns [`Error::WrongModerator`] if `sk` doesn't correspond to the verification key used by
     /// [`verify_spend`] (for example after a key rotation), and [`Error::SigningFailed`] if signature
     /// derivation fails.
-    pub fn issue_refund(&self, sk: &IssueKey, refund: Credits) -> Result<SpendResponse, Error> {
+    pub fn issue_refund(&self, sk: &IssueKey, refund: Balance) -> Result<SpendResponse, Error> {
         if *sk.verify_key().uov().digest() != self.vk_digest {
             return Err(Error::WrongModerator);
         }
         let s = sk.derive_preimage(&tag(&self.c_next, refund)).map_err(|_| Error::SigningFailed)?;
         let mut response = [0u8; SPEND_RESPONSE_BYTES];
-        response[..CREDIT_BYTES].copy_from_slice(&refund.to_le_bytes());
-        response[CREDIT_BYTES..].copy_from_slice(&s);
+        response[..BALANCE_BYTES].copy_from_slice(&refund.to_le_bytes());
+        response[BALANCE_BYTES..].copy_from_slice(&s);
         Ok(response)
     }
 }
@@ -349,8 +350,8 @@ impl PendingSpend {
         if response.len() != SPEND_RESPONSE_BYTES {
             return Err(Error::InvalidResponse);
         }
-        let x = u64::from_le_bytes(response[..CREDIT_BYTES].try_into().unwrap());
-        let s: Preimage = response[CREDIT_BYTES..].try_into().unwrap();
+        let x = u64::from_le_bytes(response[..BALANCE_BYTES].try_into().unwrap());
+        let s: Preimage = response[BALANCE_BYTES..].try_into().unwrap();
         if vk.uov().eval(&s) != tag(&self.c, x) {
             return Err(Error::InvalidResponse);
         }
