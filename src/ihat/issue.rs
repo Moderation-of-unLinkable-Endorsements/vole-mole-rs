@@ -17,11 +17,9 @@
 use super::*;
 
 const ISSUE_WIT_OFF_R: usize = 0;
-const ISSUE_WIT_OFF_NF_KEY: usize = ISSUE_WIT_OFF_R + R_BYTES;
-const ISSUE_WIT_OFF_STATES: usize = ISSUE_WIT_OFF_NF_KEY + NF_KEY_BYTES;
+const ISSUE_WIT_OFF_STATES: usize = ISSUE_WIT_OFF_R + R_BYTES;
 pub(super) const ISSUE_WITNESS_BYTES: usize = ISSUE_WIT_OFF_STATES + COMMITTED_STATES_BYTES;
-const COM_TO_WIT: InputMap =
-    input_map(&[(COM_OFF_R, ISSUE_WIT_OFF_R, R_BYTES), (COM_OFF_NF_KEY, ISSUE_WIT_OFF_NF_KEY, NF_KEY_BYTES)]);
+const COM_TO_WIT: InputMap = input_map(&[(COM_OFF_R, ISSUE_WIT_OFF_R, R_BYTES)]);
 
 pub(super) struct IssueRelation<'a> {
     vk: &'a uov::PublicKey,
@@ -47,24 +45,23 @@ impl Relation for IssueRelation<'_> {
 
     fn constraints<Q: Qs>(&self, q: &mut Q, _chal2: &[u8; QS_CHALLENGE_BYTES]) {
         add_bit_constraints(q, 8 * ISSUE_WITNESS_BYTES);
-        let public = com_state(&[0; NF_KEY_BYTES], &self.ctx_iss, &[0; R_BYTES]);
+        let public = com_state(&[0; R_BYTES], &self.ctx_iss);
         let input = qs_input(q, &public, &COM_TO_WIT);
         let out = KeccakParams::qs_keccak(q, &input, ISSUE_WIT_OFF_STATES, 8 * M);
         add_output_constraints(q, &out, &self.t);
     }
 }
 
-pub(super) fn encode_issue_witness(nf_key: &NfKey, ctx_iss: &Context, r: &Opening) -> Vec<u8> {
+pub(super) fn encode_issue_witness(ctx_iss: &Context, r: &Opening) -> Vec<u8> {
     let mut w = vec![0u8; ISSUE_WITNESS_BYTES];
     w[ISSUE_WIT_OFF_R..][..R_BYTES].copy_from_slice(r);
-    w[ISSUE_WIT_OFF_NF_KEY..][..NF_KEY_BYTES].copy_from_slice(nf_key);
-    KeccakParams::encode_committed_states(&mut w[ISSUE_WIT_OFF_STATES..], com_state(nf_key, ctx_iss, r));
+    KeccakParams::encode_committed_states(&mut w[ISSUE_WIT_OFF_STATES..], com_state(r, ctx_iss));
     w
 }
 
 pub(super) const ISSUE_PROOF_BYTES: usize = voleith::proof_bytes::<IssueRelation>(ISSUE_WITNESS_BYTES);
 pub const ISSUE_REQUEST_BYTES: usize = M + ISSUE_PROOF_BYTES;
-const _: () = assert!(ISSUE_PROOF_BYTES == if KeccakParams::QS_DEGREE == 9 { 6864 } else { 6429 });
+const _: () = assert!(ISSUE_PROOF_BYTES == if KeccakParams::QS_DEGREE == 9 { 6592 } else { 6157 });
 
 /// Generate an IHAT issuance request for the given Anchor and issuance context.
 pub fn issue_request(
@@ -79,21 +76,19 @@ pub fn issue_request(
 
 pub(super) fn issue_request_with_seed(vk: &VerifyKey, ctx_iss: &Context, seed: &Seed) -> (PendingEndorsement, Vec<u8>) {
     let mut x = xof(&ISSUE_SEED_DST, seed);
-    let mut nf_key = [0u8; NF_KEY_BYTES];
     let mut r = [0u8; R_BYTES];
     let mut rho = [0u8; PROVE_SEED_BYTES];
-    x.squeeze(&mut nf_key);
     x.squeeze(&mut r);
     x.squeeze(&mut rho);
 
-    let t = commit(&nf_key, ctx_iss, &r);
-    let w = encode_issue_witness(&nf_key, ctx_iss, &r);
+    let t = commit(&r, ctx_iss);
+    let w = encode_issue_witness(ctx_iss, &r);
     let relation = IssueRelation { vk: vk.uov(), t, ctx_iss: *ctx_iss };
     let proof = voleith::prove(&relation, &w, &rho);
     let mut req = Vec::with_capacity(ISSUE_REQUEST_BYTES);
     req.extend_from_slice(&t);
     req.extend_from_slice(&proof);
-    (PendingEndorsement { nf_key, r, t }, req)
+    (PendingEndorsement { r, t }, req)
 }
 
 /// Respond to an issue request for the issuance context with the Anchor's issuance key.
@@ -126,6 +121,6 @@ impl PendingEndorsement {
         if vk.uov().eval(&s) != self.t {
             return Err(Error::InvalidResponse);
         }
-        Ok(Endorsement { nf_key: self.nf_key, r: self.r, s })
+        Ok(Endorsement { r: self.r, s })
     }
 }

@@ -106,15 +106,15 @@ fn generate_kat() -> Value {
 
         let (pending_endorsement, request) = issue::issue_request_with_seed(sks[issuer].verify_key(), &ctx_iss, &seed);
         let response = issue_response(&sks[issuer], &request, &ctx_iss).expect("issue proof verifies");
-        let (nf_key, r) = (pending_endorsement.nf_key, pending_endorsement.r);
+        let r = pending_endorsement.r;
         let endorsement =
             pending_endorsement.finalize_issue(sks[issuer].verify_key(), &response).expect("issuance finalizes");
-        assert!(endorsement.nf_key == nf_key && endorsement.r == r && endorsement.s == response);
+        assert!(endorsement.r == r && endorsement.s == response);
 
         let mut seen_nfs = HashSet::new();
         let mut redemptions = vec![];
         for (j, rd) in kat_redemptions(i, redeem_seed, ctx_red, challenge_digest).iter().enumerate() {
-            let nf = derive(&nf_key, &rd.ctx_red, rd.show_index);
+            let nf = derive(&r, &rd.ctx_red, rd.show_index);
             assert!(seen_nfs.insert(nf), "redemption {j} of case {i} has distinct nullifier");
             let config = RedeemConfig::new(&anchors, ctx_iss, rd.ctx_red, rd.max_shows).unwrap();
             let redeem_request =
@@ -122,7 +122,6 @@ fn generate_kat() -> Value {
             let redeemed_nf = finalize_redeem(&config, &redeem_request, &rd.challenge_digest);
             assert_eq!(redeemed_nf, Ok(nf), "redemption {j} of case {i} verifies");
             let redeem_witness = redeem::encode_redeem_witness(
-                &nf_key,
                 &ctx_iss,
                 &rd.ctx_red,
                 &r,
@@ -149,10 +148,9 @@ fn generate_kat() -> Value {
             "ctx_iss": hex(&ctx_iss),
             "anchor_sks": key_bytes.iter().map(|sk| hex(sk)).collect::<Vec<_>>(),
             "issuer": issuer,
-            "nf_key": hex(&nf_key),
             "r": hex(&r),
-            "commitment": hex(&commit(&nf_key, &ctx_iss, &r)),
-            "issue_witness": hex(&issue::encode_issue_witness(&nf_key, &ctx_iss, &r)),
+            "commitment": hex(&commit(&r, &ctx_iss)),
+            "issue_witness": hex(&issue::encode_issue_witness(&ctx_iss, &r)),
             "issue_request": hex(&request),
             "issue_response": hex(&response),
             "redemptions": redemptions,
@@ -227,7 +225,7 @@ fn redeem(endorsement: &Endorsement, anchors: &AnchorSet) -> Vec<u8> {
     let cfg = RedeemConfig::new(anchors, ctx_iss, ctx_red, 1).unwrap();
     let rreq = endorsement.redeem_request_with_seed(&cfg, &cd, 0, &filled(0x90)).unwrap();
     assert_eq!(rreq.len(), redeem_request_bytes(anchors.len()));
-    assert_eq!(finalize_redeem(&cfg, &rreq, &cd), Ok(derive(&endorsement.nf_key, &ctx_red, 0)));
+    assert_eq!(finalize_redeem(&cfg, &rreq, &cd), Ok(derive(&endorsement.r, &ctx_red, 0)));
     rreq
 }
 
@@ -264,19 +262,9 @@ fn redeem_rejects_selector_padding_bits() {
     let anchors = anchor_set(&sks);
     let cfg = RedeemConfig::new(&anchors, ctx_iss, ctx_red, 1).unwrap();
     let endorsement = issue_endorsement(&sks[N - 1]);
-    let nf = derive(&endorsement.nf_key, &ctx_red, 0);
+    let nf = derive(&endorsement.r, &ctx_red, 0);
     let prove = |pad: bool| {
-        let mut w = redeem::encode_redeem_witness(
-            &endorsement.nf_key,
-            &ctx_iss,
-            &ctx_red,
-            &endorsement.r,
-            &endorsement.s,
-            N - 1,
-            N,
-            0,
-            1,
-        );
+        let mut w = redeem::encode_redeem_witness(&ctx_iss, &ctx_red, &endorsement.r, &endorsement.s, N - 1, N, 0, 1);
         if pad {
             // The selector's last byte immediately precedes the show index range equality byte.
             w[redeem::redeem_wit_off_eq(N) - 1] |= 1 << N;
@@ -414,7 +402,7 @@ fn redeem_negative_cases() {
     let request_bytes = redeem_request_bytes(anchors.len());
     let rreq = endorsement.redeem_request_with_seed(&cfg, &cd, 0, &[25u8; SEED_BYTES]).unwrap();
     assert_eq!(rreq.len(), request_bytes);
-    let expected_nf = derive(&endorsement.nf_key, &ctx_red, 0);
+    let expected_nf = derive(&endorsement.r, &ctx_red, 0);
     assert_eq!(finalize_redeem(&cfg, &rreq, &cd), Ok(expected_nf));
 
     // Malformed redeem request lengths.
@@ -531,7 +519,7 @@ fn multishow_boundaries() {
         let req = endorsement.redeem_request_with_seed(&cfg, &cd, show_index, &filled(idx as u8)).unwrap();
         let nf = finalize_redeem(&cfg, &req, &cd)
             .unwrap_or_else(|_| panic!("boundary show_index={show_index}, max_shows={max_shows} must verify"));
-        assert_eq!(nf, derive(&endorsement.nf_key, &ctx_red, show_index));
+        assert_eq!(nf, derive(&endorsement.r, &ctx_red, show_index));
     }
 }
 
@@ -660,18 +648,9 @@ fn redeem_relation_forged_show_index_unsatisfied() {
     let chal2 = [0x42u8; QS_CHALLENGE_BYTES];
 
     // Honest witness satisfies all constraints of RedeemRelation.
-    let honest_nf = derive(&endorsement.nf_key, &ctx_red, 2);
-    let honest_w = redeem::encode_redeem_witness(
-        &endorsement.nf_key,
-        &ctx_iss,
-        &ctx_red,
-        &endorsement.r,
-        &endorsement.s,
-        1,
-        anchors.len(),
-        2,
-        3,
-    );
+    let honest_nf = derive(&endorsement.r, &ctx_red, 2);
+    let honest_w =
+        redeem::encode_redeem_witness(&ctx_iss, &ctx_red, &endorsement.r, &endorsement.s, 1, anchors.len(), 2, 3);
     let honest_rel = redeem::RedeemRelation(RedeemInstance {
         anchors: &anchors.keys,
         nf: honest_nf,
@@ -687,9 +666,8 @@ fn redeem_relation_forged_show_index_unsatisfied() {
     // Forged witnesses with show_index >= max_shows (including max_shows = 0 and u16::MAX wraparound)
     // fail RedeemRelation::constraints for every possible eq_byte value.
     for (show_index, max_shows) in [(0, 0), (1, 1), (3, 3), (4, 3), (ShowCount::MAX, ShowCount::MAX)] {
-        let forged_nf = derive(&endorsement.nf_key, &ctx_red, show_index);
+        let forged_nf = derive(&endorsement.r, &ctx_red, show_index);
         let mut forged_w = redeem::encode_redeem_witness(
-            &endorsement.nf_key,
             &ctx_iss,
             &ctx_red,
             &endorsement.r,
@@ -730,7 +708,7 @@ fn serialization_roundtrip_and_validation() {
     let anchors = AnchorSet::new([vk]).unwrap();
 
     // PendingEndorsement roundtrip, redacted Debug, length checks, and tamper detection.
-    assert_eq!(PENDING_ENDORSEMENT_BYTES, 32);
+    assert_eq!(PENDING_ENDORSEMENT_BYTES, 16);
     let (pending_endorsement, req) = issue::issue_request_with_seed(vk, &ctx_iss, &[0x55; SEED_BYTES]);
     assert_eq!(format!("{pending_endorsement:?}"), "PendingEndorsement { .. }");
     let pending_endorsement_bytes = pending_endorsement.to_bytes();
@@ -750,7 +728,7 @@ fn serialization_roundtrip_and_validation() {
     // Deserializing with the wrong ctx_iss or flipping any field recomputes a different commitment.
     let bad_ctx_pending_endorsement = PendingEndorsement::from_bytes(&pending_endorsement_bytes, &wrong_ctx).unwrap();
     assert_eq!(bad_ctx_pending_endorsement.finalize_issue(vk, &resp).unwrap_err(), Error::InvalidResponse);
-    for off in [0, NF_KEY_BYTES] {
+    for off in [0, R_BYTES - 1] {
         let mut tampered = pending_endorsement_bytes;
         tampered[off] ^= 1;
         let bad_pending_endorsement = PendingEndorsement::from_bytes(&tampered, &ctx_iss).unwrap();
@@ -772,7 +750,7 @@ fn serialization_roundtrip_and_validation() {
     let cfg = RedeemConfig::new(&anchors, ctx_iss, ctx_red, 1).unwrap();
     let rreq = endorsement2.redeem_request_with_seed(&cfg, &cd, 0, &[0x66; SEED_BYTES]).unwrap();
     let nf = finalize_redeem(&cfg, &rreq, &cd).unwrap();
-    assert_eq!(nf, derive(&endorsement.nf_key, &ctx_red, 0));
+    assert_eq!(nf, derive(&endorsement.r, &ctx_red, 0));
 }
 
 #[test]

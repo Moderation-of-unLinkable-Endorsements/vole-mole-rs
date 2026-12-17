@@ -135,7 +135,6 @@ pub const CTX_BYTES: usize = 32;
 pub const CHALLENGE_DIGEST_BYTES: usize = 32;
 const SEED_BYTES: usize = 32;
 const R_BYTES: usize = 16;
-const NF_KEY_BYTES: usize = 16;
 
 pub type Nullifier = [u8; NF_BYTES];
 pub type Context = [u8; CTX_BYTES];
@@ -145,12 +144,11 @@ type Seed = [u8; SEED_BYTES];
 pub const ISSUE_RESPONSE_BYTES: usize = N;
 pub type IssueResponse = [u8; ISSUE_RESPONSE_BYTES];
 /// Length of a serialized [`Endorsement`].
-pub const ENDORSEMENT_BYTES: usize = NF_KEY_BYTES + R_BYTES + N;
+pub const ENDORSEMENT_BYTES: usize = R_BYTES + N;
 /// Length of a serialized [`PendingEndorsement`].
-pub const PENDING_ENDORSEMENT_BYTES: usize = NF_KEY_BYTES + R_BYTES;
+pub const PENDING_ENDORSEMENT_BYTES: usize = R_BYTES;
 type Commitment = uov::Target;
 type Opening = [u8; R_BYTES];
-type NfKey = [u8; NF_KEY_BYTES];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -186,10 +184,9 @@ impl std::error::Error for Error {}
 
 const COM_OFF_R: usize = 0;
 const COM_OFF_CTX_ISS: usize = COM_OFF_R + R_BYTES;
-const COM_OFF_NF_KEY: usize = COM_OFF_CTX_ISS + CTX_BYTES;
-const COM_END: usize = COM_OFF_NF_KEY + NF_KEY_BYTES;
-const DERIVE_OFF_NF_KEY: usize = 0;
-const DERIVE_OFF_CTX_RED: usize = DERIVE_OFF_NF_KEY + NF_KEY_BYTES;
+const COM_END: usize = COM_OFF_CTX_ISS + CTX_BYTES;
+const DERIVE_OFF_R: usize = 0;
+const DERIVE_OFF_CTX_RED: usize = DERIVE_OFF_R + R_BYTES;
 const DERIVE_OFF_SHOW_INDEX: usize = DERIVE_OFF_CTX_RED + CTX_BYTES;
 const DERIVE_END: usize = DERIVE_OFF_SHOW_INDEX + SHOW_INDEX_BYTES;
 
@@ -200,30 +197,31 @@ fn put(state: &mut State, off: usize, b: &[u8]) {
 /// The initial state of [`commit`]:
 ///
 /// ```text
-/// 0       16         48       64                      96      100
-/// +-------+----------+--------+-----------------------+-------+
-/// | r     | ctx_iss  | nf_key | zeros                 | DST   |
-/// +-------+----------+--------+-----------------------+-------+
+/// 0       16         48                               96      100
+/// +-------+----------+--------------------------------+-------+
+/// | r     | ctx_iss  | zeros                          | DST   |
+/// +-------+----------+--------------------------------+-------+
 /// ```
-fn com_state(nf_key: &NfKey, ctx_iss: &Context, r: &Opening) -> State {
+fn com_state(r: &Opening, ctx_iss: &Context) -> State {
     let mut s = init_state::<COM_END>(&COM_DST);
     put(&mut s, COM_OFF_R, r);
     put(&mut s, COM_OFF_CTX_ISS, ctx_iss);
-    put(&mut s, COM_OFF_NF_KEY, nf_key);
     s
 }
 
-/// The initial state of [`derive`], with the show index (`i`) encoded in little-endian:
+/// The initial state of [`derive`], with the show index (`i`) encoded in little-endian. The
+/// commitment opening `r` doubles as the nullifier key: the commitment binds it, and the distinct
+/// DST separates the nullifier from the commitment.
 ///
 /// ```text
-/// 0        16         48  50                          96      100
-/// +--------+----------+---+---------------------------+-------+
-/// | nf_key | ctx_red  | i | zeros                     | DST   |
-/// +--------+----------+---+---------------------------+-------+
+/// 0       16         48  50                           96      100
+/// +-------+----------+---+----------------------------+-------+
+/// | r     | ctx_red  | i | zeros                      | DST   |
+/// +-------+----------+---+----------------------------+-------+
 /// ```
-fn derive_state(nf_key: &NfKey, ctx_red: &Context, show_index: ShowIndex) -> State {
+fn derive_state(r: &Opening, ctx_red: &Context, show_index: ShowIndex) -> State {
     let mut s = init_state::<DERIVE_END>(&DERIVE_DST);
-    put(&mut s, DERIVE_OFF_NF_KEY, nf_key);
+    put(&mut s, DERIVE_OFF_R, r);
     put(&mut s, DERIVE_OFF_CTX_RED, ctx_red);
     put(&mut s, DERIVE_OFF_SHOW_INDEX, &show_index.to_le_bytes());
     s
@@ -233,12 +231,12 @@ fn prefix<const K: usize>(s: &State) -> [u8; K] {
     s[..K].try_into().unwrap()
 }
 
-fn commit(nf_key: &NfKey, ctx_iss: &Context, r: &Opening) -> Commitment {
-    prefix(&keccak800::keccak_p800(com_state(nf_key, ctx_iss, r)))
+fn commit(r: &Opening, ctx_iss: &Context) -> Commitment {
+    prefix(&keccak800::keccak_p800(com_state(r, ctx_iss)))
 }
 
-fn derive(nf_key: &NfKey, ctx_red: &Context, show_index: ShowIndex) -> Nullifier {
-    prefix(&keccak800::keccak_p800(derive_state(nf_key, ctx_red, show_index)))
+fn derive(r: &Opening, ctx_red: &Context, show_index: ShowIndex) -> Nullifier {
+    prefix(&keccak800::keccak_p800(derive_state(r, ctx_red, show_index)))
 }
 
 // Shared constraints.
@@ -458,7 +456,6 @@ impl<'a> RedeemConfig<'a> {
 /// This type intentionally does not implement `Clone` to discourage finalizing the same pending
 /// endorsement more than once.
 pub struct PendingEndorsement {
-    nf_key: NfKey,
     r: Opening,
     t: Commitment,
 }
@@ -480,7 +477,6 @@ impl PendingEndorsement {
     pub fn to_bytes(&self) -> [u8; PENDING_ENDORSEMENT_BYTES] {
         let mut out = [0u8; PENDING_ENDORSEMENT_BYTES];
         let mut dst = out.as_mut_slice();
-        write_slice(&mut dst, &self.nf_key);
         write_slice(&mut dst, &self.r);
         debug_assert!(dst.is_empty());
         out
@@ -495,18 +491,16 @@ impl PendingEndorsement {
         if bytes.len() != PENDING_ENDORSEMENT_BYTES {
             return Err(Error::InvalidEncoding);
         }
-        let nf_key = read_array(&mut bytes);
         let r = read_array(&mut bytes);
         debug_assert!(bytes.is_empty());
-        let t = commit(&nf_key, ctx_iss, &r);
-        Ok(Self { nf_key, r, t })
+        let t = commit(&r, ctx_iss);
+        Ok(Self { r, t })
     }
 }
 
 /// A VOLE-IHAT endorsement.
 #[derive(Clone)]
 pub struct Endorsement {
-    nf_key: NfKey,
     r: Opening,
     s: Preimage,
 }
@@ -524,7 +518,6 @@ impl Endorsement {
     pub fn to_bytes(&self) -> [u8; ENDORSEMENT_BYTES] {
         let mut out = [0u8; ENDORSEMENT_BYTES];
         let mut dst = out.as_mut_slice();
-        write_slice(&mut dst, &self.nf_key);
         write_slice(&mut dst, &self.r);
         write_slice(&mut dst, &self.s);
         debug_assert!(dst.is_empty());
@@ -541,11 +534,10 @@ impl Endorsement {
         if bytes.len() != ENDORSEMENT_BYTES {
             return Err(Error::InvalidEncoding);
         }
-        let nf_key = read_array(&mut bytes);
         let r = read_array(&mut bytes);
         let s = read_array(&mut bytes);
         debug_assert!(bytes.is_empty());
-        Ok(Self { nf_key, r, s })
+        Ok(Self { r, s })
     }
 }
 
