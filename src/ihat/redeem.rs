@@ -17,8 +17,7 @@
 use super::*;
 
 const REDEEM_WIT_OFF_R: usize = 0;
-const REDEEM_WIT_OFF_NF_KEY: usize = REDEEM_WIT_OFF_R + R_BYTES;
-pub(super) const REDEEM_WIT_OFF_SHOW_INDEX: usize = REDEEM_WIT_OFF_NF_KEY + NF_KEY_BYTES;
+pub(super) const REDEEM_WIT_OFF_SHOW_INDEX: usize = REDEEM_WIT_OFF_R + R_BYTES;
 const REDEEM_WIT_OFF_S: usize = REDEEM_WIT_OFF_SHOW_INDEX + SHOW_INDEX_BYTES;
 const REDEEM_WIT_OFF_COM_STATES: usize = REDEEM_WIT_OFF_S + N;
 const REDEEM_WIT_OFF_DERIVE_STATES: usize = REDEEM_WIT_OFF_COM_STATES + COMMITTED_STATES_BYTES;
@@ -32,10 +31,9 @@ pub(super) const fn redeem_wit_off_eq(num_anchors: usize) -> usize {
 pub(super) const fn redeem_witness_bytes(num_anchors: usize) -> usize {
     redeem_wit_off_eq(num_anchors) + 1
 }
-const REDEEM_COM_TO_WIT: InputMap =
-    input_map(&[(COM_OFF_R, REDEEM_WIT_OFF_R, R_BYTES), (COM_OFF_NF_KEY, REDEEM_WIT_OFF_NF_KEY, NF_KEY_BYTES)]);
+const REDEEM_COM_TO_WIT: InputMap = input_map(&[(COM_OFF_R, REDEEM_WIT_OFF_R, R_BYTES)]);
 const REDEEM_DERIVE_TO_WIT: InputMap = input_map(&[
-    (DERIVE_OFF_NF_KEY, REDEEM_WIT_OFF_NF_KEY, NF_KEY_BYTES),
+    (DERIVE_OFF_R, REDEEM_WIT_OFF_R, R_BYTES),
     (DERIVE_OFF_SHOW_INDEX, REDEEM_WIT_OFF_SHOW_INDEX, SHOW_INDEX_BYTES),
 ]);
 
@@ -117,10 +115,10 @@ impl Relation for RedeemRelation<'_> {
         add_bit_constraints(q, 8 * REDEEM_WIT_OFF_B);
         let b = add_selector_constraints(q, x.anchors.len(), REDEEM_WIT_OFF_B);
         add_range_constraints(q, REDEEM_WIT_OFF_SHOW_INDEX, redeem_wit_off_eq(x.anchors.len()), x.max_shows);
-        let com_public = com_state(&[0; NF_KEY_BYTES], &x.ctx_iss, &[0; R_BYTES]);
+        let com_public = com_state(&[0; R_BYTES], &x.ctx_iss);
         let com_in = qs_input(q, &com_public, &REDEEM_COM_TO_WIT);
         let com_out = KeccakParams::qs_keccak(q, &com_in, REDEEM_WIT_OFF_COM_STATES, 8 * M);
-        let der_public = derive_state(&[0; NF_KEY_BYTES], &x.ctx_red, 0);
+        let der_public = derive_state(&[0; R_BYTES], &x.ctx_red, 0);
         let der_in = qs_input(q, &der_public, &REDEEM_DERIVE_TO_WIT);
         let der_out = KeccakParams::qs_keccak(q, &der_in, REDEEM_WIT_OFF_DERIVE_STATES, 8 * NF_BYTES);
         add_output_constraints(q, &der_out, &x.nf);
@@ -132,7 +130,6 @@ impl Relation for RedeemRelation<'_> {
 /// `num_anchors` Anchors.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn encode_redeem_witness(
-    nf_key: &NfKey,
     ctx_iss: &Context,
     ctx_red: &Context,
     r: &Opening,
@@ -144,14 +141,10 @@ pub(super) fn encode_redeem_witness(
 ) -> Vec<u8> {
     let mut w = vec![0u8; redeem_witness_bytes(num_anchors)];
     w[REDEEM_WIT_OFF_R..][..R_BYTES].copy_from_slice(r);
-    w[REDEEM_WIT_OFF_NF_KEY..][..NF_KEY_BYTES].copy_from_slice(nf_key);
     w[REDEEM_WIT_OFF_SHOW_INDEX..][..SHOW_INDEX_BYTES].copy_from_slice(&show_index.to_le_bytes());
     w[REDEEM_WIT_OFF_S..][..N].copy_from_slice(s);
-    KeccakParams::encode_committed_states(&mut w[REDEEM_WIT_OFF_COM_STATES..], com_state(nf_key, ctx_iss, r));
-    KeccakParams::encode_committed_states(
-        &mut w[REDEEM_WIT_OFF_DERIVE_STATES..],
-        derive_state(nf_key, ctx_red, show_index),
-    );
+    KeccakParams::encode_committed_states(&mut w[REDEEM_WIT_OFF_COM_STATES..], com_state(r, ctx_iss));
+    KeccakParams::encode_committed_states(&mut w[REDEEM_WIT_OFF_DERIVE_STATES..], derive_state(r, ctx_red, show_index));
     encode_selector(&mut w[REDEEM_WIT_OFF_B..], num_anchors, i);
     w[redeem_wit_off_eq(num_anchors)] = ((show_index >> 8) as u8).ct_eq(&((max_shows >> 8) as u8)).unwrap_u8();
     w
@@ -167,7 +160,7 @@ pub const fn redeem_request_bytes(num_anchors: usize) -> usize {
     NF_BYTES + redeem_proof_bytes(num_anchors)
 }
 
-const _: () = assert!(redeem_proof_bytes(64) == if KeccakParams::QS_DEGREE == 9 { 12474 } else { 10339 });
+const _: () = assert!(redeem_proof_bytes(64) == if KeccakParams::QS_DEGREE == 9 { 12202 } else { 10067 });
 
 impl Endorsement {
     /// Generate a redemption request for `config` and `show_index`. `challenge_digest` binds the
@@ -204,10 +197,9 @@ impl Endorsement {
         if show_index >= config.max_shows {
             return Err(Error::ShowIndexOutOfRange);
         }
-        let i = config.anchors.find_issuer(&commit(&self.nf_key, &config.ctx_iss, &self.r), &self.s)?;
-        let nf = derive(&self.nf_key, &config.ctx_red, show_index);
+        let i = config.anchors.find_issuer(&commit(&self.r, &config.ctx_iss), &self.s)?;
+        let nf = derive(&self.r, &config.ctx_red, show_index);
         let w = encode_redeem_witness(
-            &self.nf_key,
             &config.ctx_iss,
             &config.ctx_red,
             &self.r,
