@@ -28,7 +28,7 @@
 //! Applications should add domain separation to the message that's signed.
 //!
 //! Because the issuer signs the commitment without checking any properties of the message committed
-//! to (as in the ACT and IHAT issuance proofs), PoMFRIT is especially to susceptible to attacks
+//! to (as in the ACT and IHAT issuance proofs), PoMFRIT is especially susceptible to attacks
 //! from key reuse. Users need to make sure to use the issuer key for PoMFRIT only.
 //!
 //! # Example
