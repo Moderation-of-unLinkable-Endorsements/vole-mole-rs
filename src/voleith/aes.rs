@@ -130,21 +130,21 @@ mod hw {
 }
 
 /// WebAssembly `simd128`: there is no AES instruction, so the S-box is computed with 16-entry
-/// table lookups (`i8x16.swizzle`), which are constant time, following Hamburg, "Accelerating
-/// AES with Vector Permute Instructions" (CHES 2009).
+/// table lookups (`i8x16.swizzle`), which are constant time, following Mike Hamburg,
+/// [Accelerating AES with Vector Permute Instructions](https://shiftleft.org/papers/vector_aes/vector_aes.pdf)
+/// (CHES 2009).
 ///
-/// GF(2^8) is represented as GF(2^4)[t]/(t^2 + at + a) with a = 2 and GF(2^4) = GF(2)[z]/(z^4 +
-/// z + 1). For x = i t + k with norm N = a i^2 + a i k + k^2, the inverse is (i t + (a i + k))/N.
-/// With j = i + k, the values
+/// As in §2.2, ζ^4 + ζ^3 + ζ^2 + ζ + 1 = 0 in GF(2^4), and t and t̄ = t + 1 are the roots of
+/// t^2 + t + ζ over that field. Pack x t + y t̄ = y + (x + y)t as y || (x + y). Nested inversion
+/// (§3.3) computes two indices for the output tables:
 ///
-///   io = 1/(1/i + a/k) + j = N/(a i + k)
-///   jo = 1/(1/j + a/k) + i = N/(a i + (1 + a) k)
+///   xo = 1/(1/x + 1/(ζ(x + y))) + y
+///   yo = 1/(1/y + 1/(ζ(x + y))) + x
 ///
-/// are the inverses of two GF(2^4)-linear functions of the coordinates of 1/x, so SubBytes(x) is
-/// `SB_I[io] ^ SB_J[jo] ^ 0x63` for tables that undo that linear map and apply the affine map
-/// of the S-box. Infinity (1/0) is 0x80: it survives the additions, and swizzle maps any index
-/// above 15 to 0, which is both 1/infinity and the table entry for a zero coordinate. The tables
-/// are in `mod sbox16`; `tests::sbox16_tables` derives them and checks them for all 256 inputs.
+/// Then 1/(x t + y t̄) = (t + ζ)/yo + (t̄ + ζ)/xo. Each term is tabulated together with the
+/// linear part of the AES affine map and optionally multiplication by 2 (§4.1). Infinity (1/0)
+/// is 0x80: swizzle maps any index above 15 to zero, implementing 1/infinity = 0.
+/// `tests::sbox16_tables` derives the tables and checks all 256 inputs.
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 mod hw {
     use super::sbox16 as t;
@@ -160,24 +160,24 @@ mod hw {
     const IN_LO: v128 = table(t::IN_LO);
     const IN_HI: v128 = table(t::IN_HI);
     const INV: v128 = table(t::INV);
-    const INVA: v128 = table(t::INVA);
-    const SB_I: v128 = table(t::SB_I);
-    const SB_J: v128 = table(t::SB_J);
-    const SB2_I: v128 = table(t::SB2_I);
-    const SB2_J: v128 = table(t::SB2_J);
+    const INV_ZETA: v128 = table(t::INV_ZETA);
+    const SB_Y: v128 = table(t::SB_Y);
+    const SB_X: v128 = table(t::SB_X);
+    const SB2_Y: v128 = table(t::SB2_Y);
+    const SB2_X: v128 = table(t::SB2_X);
 
-    /// io and jo for every byte of `x`.
+    /// Nested inversion (§3.3) for every byte of `s`.
     #[inline(always)]
-    fn invert(x: v128) -> (v128, v128) {
+    fn invert(s: v128) -> (v128, v128) {
         let nib = u8x16_splat(0x0f);
-        let y = v128_xor(i8x16_swizzle(IN_LO, v128_and(x, nib)), i8x16_swizzle(IN_HI, u8x16_shr(x, 4)));
-        let k = v128_and(y, nib);
-        let i = u8x16_shr(y, 4);
-        let j = v128_xor(i, k);
-        let ak = i8x16_swizzle(INVA, k);
-        let iak = v128_xor(i8x16_swizzle(INV, i), ak);
-        let jak = v128_xor(i8x16_swizzle(INV, j), ak);
-        (v128_xor(i8x16_swizzle(INV, iak), j), v128_xor(i8x16_swizzle(INV, jak), i))
+        let packed = v128_xor(i8x16_swizzle(IN_LO, v128_and(s, nib)), i8x16_swizzle(IN_HI, u8x16_shr(s, 4)));
+        let xy = v128_and(packed, nib);
+        let y = u8x16_shr(packed, 4);
+        let x = v128_xor(y, xy);
+        let inv_zeta_xy = i8x16_swizzle(INV_ZETA, xy);
+        let dy = v128_xor(i8x16_swizzle(INV, y), inv_zeta_xy);
+        let dx = v128_xor(i8x16_swizzle(INV, x), inv_zeta_xy);
+        (v128_xor(i8x16_swizzle(INV, dy), x), v128_xor(i8x16_swizzle(INV, dx), y))
     }
 
     #[inline(always)]
@@ -190,8 +190,8 @@ mod hw {
         let k = k.inner();
         // SubWord(RotWord(w3)) ^ rcon, in every column.
         let t = i8x16_shuffle::<13, 14, 15, 12, 13, 14, 15, 12, 13, 14, 15, 12, 13, 14, 15, 12>(k, k);
-        let (io, jo) = invert(t);
-        let t = v128_xor(i8x16_swizzle(SB_I, io), i8x16_swizzle(SB_J, jo));
+        let (yo, xo) = invert(t);
+        let t = v128_xor(i8x16_swizzle(SB_Y, yo), i8x16_swizzle(SB_X, xo));
         let t = v128_xor(t, u32x4_splat(0x6363_6363 ^ rcon as u32));
         let z = u64x2(0, 0);
         let k = v128_xor(k, i8x16_shuffle::<16, 16, 16, 16, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11>(k, z));
@@ -207,10 +207,10 @@ mod hw {
     /// ShiftRows, SubBytes, MixColumns, AddRoundKey(k), as AESENC.
     #[inline(always)]
     pub fn round(s: Block, k: Block) -> Block {
-        let (io, jo) = invert(shift_rows(s.inner()));
+        let (yo, xo) = invert(shift_rows(s.inner()));
         // u is SubBytes without its constant, which MixColumns preserves.
-        let u = v128_xor(i8x16_swizzle(SB_I, io), i8x16_swizzle(SB_J, jo));
-        let u2 = v128_xor(i8x16_swizzle(SB2_I, io), i8x16_swizzle(SB2_J, jo));
+        let u = v128_xor(i8x16_swizzle(SB_Y, yo), i8x16_swizzle(SB_X, xo));
+        let u2 = v128_xor(i8x16_swizzle(SB2_Y, yo), i8x16_swizzle(SB2_X, xo));
         // Row r of a column of MixColumns is 2 u[r] ^ 3 u[r + 1] ^ u[r + 2] ^ u[r + 3].
         let r1 = i8x16_shuffle::<1, 2, 3, 0, 5, 6, 7, 4, 9, 10, 11, 8, 13, 14, 15, 12>(u, u);
         let r2 = i8x16_shuffle::<2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13>(u, u);
@@ -223,8 +223,8 @@ mod hw {
     /// ShiftRows, SubBytes, AddRoundKey(k10), as AESENCLAST.
     #[inline(always)]
     pub fn last(s: Block, _k9: Block, k10: Block) -> Block {
-        let (io, jo) = invert(shift_rows(s.inner()));
-        let u = v128_xor(i8x16_swizzle(SB_I, io), i8x16_swizzle(SB_J, jo));
+        let (yo, xo) = invert(shift_rows(s.inner()));
+        let u = v128_xor(i8x16_swizzle(SB_Y, yo), i8x16_swizzle(SB_X, xo));
         Block::from_inner(v128_xor(v128_xor(u, k10.inner()), u8x16_splat(0x63)))
     }
 }
@@ -233,25 +233,25 @@ mod hw {
 /// it so that the tests can check them on every target.
 #[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
 mod sbox16 {
-    /// The isomorphism from the AES field, by nibble: the result is i << 4 | k.
+    /// The isomorphism from the AES field, by nibble: the result is y || (x + y).
     pub const IN_LO: [u8; 16] =
-        [0x00, 0x01, 0x1c, 0x1d, 0x2d, 0x2c, 0x31, 0x30, 0x27, 0x26, 0x3b, 0x3a, 0x0a, 0x0b, 0x16, 0x17];
+        [0x00, 0x10, 0x0a, 0x1a, 0xc6, 0xd6, 0xcc, 0xdc, 0x46, 0x56, 0x4c, 0x5c, 0x80, 0x90, 0x8a, 0x9a];
     pub const IN_HI: [u8; 16] =
-        [0x00, 0x86, 0xfd, 0x7b, 0x8e, 0x08, 0x73, 0xf5, 0x77, 0xf1, 0x8a, 0x0c, 0xf9, 0x7f, 0x04, 0x82];
-    /// 1/x and a/x in GF(2^4).
+        [0x00, 0x4b, 0x75, 0x3e, 0x6b, 0x20, 0x1e, 0x55, 0x7e, 0x35, 0x0b, 0x40, 0x15, 0x5e, 0x60, 0x2b];
+    /// 1/x and 1/(ζ x) in GF(2^4).
     pub const INV: [u8; 16] =
-        [0x80, 0x01, 0x09, 0x0e, 0x0d, 0x0b, 0x07, 0x06, 0x0f, 0x02, 0x0c, 0x05, 0x0a, 0x04, 0x03, 0x08];
-    pub const INVA: [u8; 16] =
-        [0x80, 0x02, 0x01, 0x0f, 0x09, 0x05, 0x0e, 0x0c, 0x0d, 0x04, 0x0b, 0x0a, 0x07, 0x08, 0x06, 0x03];
+        [0x80, 0x01, 0x0f, 0x0a, 0x08, 0x06, 0x05, 0x09, 0x04, 0x07, 0x03, 0x0e, 0x0d, 0x0c, 0x0b, 0x02];
+    pub const INV_ZETA: [u8; 16] =
+        [0x80, 0x0f, 0x08, 0x05, 0x04, 0x03, 0x0d, 0x0b, 0x02, 0x0c, 0x0e, 0x07, 0x09, 0x06, 0x0a, 0x01];
     /// The S-box output, without the constant 0x63, and twice it.
-    pub const SB_I: [u8; 16] =
-        [0x00, 0xcb, 0xd7, 0xb0, 0x21, 0x8d, 0x67, 0xac, 0x7b, 0x5a, 0xea, 0x3d, 0x46, 0xf6, 0x91, 0x1c];
-    pub const SB_J: [u8; 16] =
-        [0x00, 0x9f, 0x61, 0x16, 0xc2, 0x2a, 0x77, 0xe8, 0x89, 0x4b, 0x5d, 0x3c, 0xb5, 0xa3, 0xd4, 0xfe];
-    pub const SB2_I: [u8; 16] =
-        [0x00, 0x8d, 0xb5, 0x7b, 0x42, 0x01, 0xce, 0x43, 0xf6, 0xb4, 0xcf, 0x7a, 0x8c, 0xf7, 0x39, 0x38];
-    pub const SB2_J: [u8; 16] =
-        [0x00, 0x25, 0xc2, 0x2c, 0x9f, 0x54, 0xee, 0xcb, 0x09, 0x96, 0xba, 0x78, 0x71, 0x5d, 0xb3, 0xe7];
+    pub const SB_Y: [u8; 16] =
+        [0x00, 0x64, 0x76, 0x93, 0x6e, 0x7c, 0xe5, 0x0a, 0x81, 0x18, 0x99, 0x12, 0x8b, 0xef, 0xf7, 0xfd];
+    pub const SB_X: [u8; 16] =
+        [0x00, 0x7b, 0x46, 0x21, 0xea, 0xd7, 0x67, 0x91, 0x1c, 0xac, 0xb0, 0x3d, 0x8d, 0xf6, 0x5a, 0xcb];
+    pub const SB2_Y: [u8; 16] =
+        [0x00, 0xc8, 0xec, 0x3d, 0xdc, 0xf8, 0xd1, 0x14, 0x19, 0x30, 0x29, 0x24, 0x0d, 0xc5, 0xf5, 0xe1];
+    pub const SB2_X: [u8; 16] =
+        [0x00, 0xf6, 0x8c, 0x42, 0xcf, 0xb5, 0xce, 0x39, 0x38, 0x43, 0x7b, 0x7a, 0x01, 0xf7, 0xb4, 0x8d];
 }
 
 /// An expanded AES-128 key.
@@ -610,13 +610,12 @@ mod tests {
         }
     }
 
-    /// Derives the tables of `mod sbox16` from a = 2 and the image of the AES generator x
-    /// (`IN_LO[2]`), and runs their lookup sequence against the S-box for all 256 inputs.
+    /// Derive the tables from Hamburg's fields and check the S-box for all 256 inputs.
     #[test]
     fn sbox16_tables() {
         use super::sbox16::*;
-        const A: u8 = 2;
-        // GF(2)[z]/(z^4 + z + 1).
+        const ZETA: u8 = 2;
+        // GF(2)[ζ]/(ζ^4 + ζ^3 + ζ^2 + ζ + 1).
         fn mul16(x: u8, y: u8) -> u8 {
             let mut r = 0;
             for b in 0..4 {
@@ -626,7 +625,7 @@ mod tests {
             }
             for b in [6, 5, 4] {
                 if r >> b & 1 == 1 {
-                    r ^= 0b10011 << (b - 4);
+                    r ^= 0b11111 << (b - 4);
                 }
             }
             r
@@ -653,45 +652,52 @@ mod tests {
         fn sbox(x: u8) -> u8 {
             0x63 ^ lin((1..=255).find(|&c| gmul(x, c) == 1).unwrap_or(0))
         }
-        // GF(2^4)[t]/(t^2 + at + a), with i t + k as i << 4 | k.
+        // GF(2^4)[t]/(t^2 + t + ζ), with a + b t packed as a || b.
         fn kmul(x: u8, y: u8) -> u8 {
-            let (i1, k1, i2, k2) = (x >> 4, x & 15, y >> 4, y & 15);
-            let h = mul16(i1, i2);
-            (mul16(i1, k2) ^ mul16(k1, i2) ^ mul16(h, A)) << 4 | (mul16(k1, k2) ^ mul16(h, A))
+            let (a, b, c, d) = (x >> 4, x & 15, y >> 4, y & 15);
+            let bd = mul16(b, d);
+            (mul16(a, c) ^ mul16(ZETA, bd)) << 4 | (mul16(a, d) ^ mul16(b, c) ^ bd)
         }
         assert_eq!(sbox(0x53), 0xed); // FIPS 197, Section 5.1.1
 
-        let mut pw = [1u8; 8];
+        // Map the AES generator to the smallest packed root of its defining polynomial.
+        let root = (0..=255u8)
+            .find(|&r| {
+                let r2 = kmul(r, r);
+                let r4 = kmul(r2, r2);
+                kmul(r4, r4) ^ r4 ^ kmul(r2, r) ^ r ^ 0x10 == 0
+            })
+            .unwrap();
+        let mut pw = [0x10u8; 8]; // The packed representation of 1.
         for b in 1..8 {
-            pw[b] = kmul(pw[b - 1], IN_LO[2]);
+            pw[b] = kmul(pw[b - 1], root);
         }
         let phi = |x: u8| (0..8).filter(|b| x >> b & 1 == 1).fold(0, |r, b| r ^ pw[b]);
         let mut phinv = [0u8; 256];
         for x in 0..=255u8 {
             phinv[phi(x) as usize] = x;
         }
-        let a2inv = inv16(mul16(A, A));
-        let (c1, c2) = (mul16(1 ^ A, a2inv) << 4 | 1, a2inv << 4);
-        let sb =
-            |c: u8| core::array::from_fn(|u| if u == 0 { 0 } else { lin(phinv[kmul(inv16(u as u8), c) as usize]) });
+        // The two terms (t + ζ)/yo and (t̄ + ζ)/xo in §3.3, followed by the linear map.
+        let sb = |c: u8| core::array::from_fn(|u| lin(phinv[kmul(inv16(u as u8) << 4, c) as usize]));
         assert_eq!(IN_LO, core::array::from_fn(|n| phi(n as u8)));
         assert_eq!(IN_HI, core::array::from_fn(|n| phi((n as u8) << 4)));
         assert_eq!(INV, core::array::from_fn(|k| if k == 0 { 0x80 } else { inv16(k as u8) }));
-        assert_eq!(INVA, core::array::from_fn(|k| if k == 0 { 0x80 } else { mul16(A, inv16(k as u8)) }));
-        assert_eq!(SB_I, sb(c1));
-        assert_eq!(SB_J, sb(c2));
-        assert_eq!(SB2_I, SB_I.map(|v| gmul(2, v)));
-        assert_eq!(SB2_J, SB_J.map(|v| gmul(2, v)));
+        assert_eq!(INV_ZETA, core::array::from_fn(|k| if k == 0 { 0x80 } else { inv16(mul16(ZETA, k as u8)) }));
+        assert_eq!(SB_Y, sb(ZETA << 4 | 1));
+        assert_eq!(SB_X, sb((ZETA ^ 1) << 4 | 1));
+        assert_eq!(SB2_Y, SB_Y.map(|v| gmul(2, v)));
+        assert_eq!(SB2_X, SB_X.map(|v| gmul(2, v)));
 
         // The lookups of `hw::invert` and `hw::last`; swizzle maps an index above 15 to 0.
         let swz = |t: [u8; 16], i: u8| if i < 16 { t[i as usize] } else { 0 };
-        for x in 0..=255u8 {
-            let y = IN_LO[(x & 15) as usize] ^ IN_HI[(x >> 4) as usize];
-            let (i, k) = (y >> 4, y & 15);
-            let (j, ak) = (i ^ k, swz(INVA, k));
-            let io = swz(INV, swz(INV, i) ^ ak) ^ j;
-            let jo = swz(INV, swz(INV, j) ^ ak) ^ i;
-            assert_eq!(swz(SB_I, io) ^ swz(SB_J, jo) ^ 0x63, sbox(x), "x = {x:#04x}");
+        for b in 0..=255u8 {
+            let packed = IN_LO[(b & 15) as usize] ^ IN_HI[(b >> 4) as usize];
+            let (y, xy) = (packed >> 4, packed & 15);
+            let x = y ^ xy;
+            let inv_zeta_xy = swz(INV_ZETA, xy);
+            let yo = swz(INV, swz(INV, y) ^ inv_zeta_xy) ^ x;
+            let xo = swz(INV, swz(INV, x) ^ inv_zeta_xy) ^ y;
+            assert_eq!(swz(SB_Y, yo) ^ swz(SB_X, xo) ^ 0x63, sbox(b), "b = {b:#04x}");
         }
     }
 }
