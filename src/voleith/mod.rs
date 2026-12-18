@@ -56,6 +56,7 @@ use block::Block;
 use hash::{Shake128, Shake128X4};
 use params::{
     COMMIT_CHECK_BYTES, Layout, MAX_QS_DEGREE, QS_CHALLENGE_BYTES, VOLE_CHECK_CHALLENGE_BYTES, VOLE_CHECK_PROOF_BYTES,
+    extra_grind_bits_for_degree,
 };
 pub use params::{Em128f, ParamSet};
 use qs::Qs;
@@ -73,6 +74,11 @@ pub trait Relation {
     /// The maximum degree of the constraints, between 2 and [`params::MAX_QS_DEGREE`]. It
     /// determines the number of VOLE masks and the length of the QuickSilver proof.
     const QS_DEGREE: usize;
+
+    /// Additional zero bits required in the `H3` grinding output beyond `128 - DELTA_BITS`.
+    /// Defaults to the smallest value keeping `QS_DEGREE / 2^(128 + EXTRA_GRIND_BITS) <= 9 / 2^128`
+    /// (0 for `QS_DEGREE <= 9`, 2 for `QS_DEGREE = 32`), adding zero proof bytes.
+    const EXTRA_GRIND_BITS: usize = extra_grind_bits_for_degree(Self::QS_DEGREE);
 
     /// Whether to reuse the first 128 witness bits as the CRT VOLE gate label rows instead of
     /// allocating 128 separate corrected rows after the witness.
@@ -196,6 +202,16 @@ fn grinding_ok<P: ParamSet>(delta: &[u8; 16]) -> bool {
     u128::from_le_bytes(*delta) >> P::DELTA_BITS == 0
 }
 
+/// Whether the low `bits` (in `0..=32`) of the extra `H3` output bytes are zero.
+fn extra_grinding_ok(extra: &[u8; 4], bits: usize) -> bool {
+    assert!(bits <= 32);
+    if bits == 0 {
+        return true;
+    }
+    let mask = if bits == 32 { u32::MAX } else { (1u32 << bits) - 1 };
+    u32::from_le_bytes(*extra) & mask == 0
+}
+
 /// The prover's state between [`vole_gen`] and [`prove_commit`].
 pub struct PendingProof<R> {
     layout: Layout,
@@ -316,6 +332,7 @@ pub fn prove_commit<R: Relation>(
 
     const {
         assert!(R::QS_DEGREE >= 2 && R::QS_DEGREE <= MAX_QS_DEGREE);
+        assert!(R::EXTRA_GRIND_BITS <= 32);
     }
     let mut qs = qs::Prover::new(&witness, &pv.v[..p.witness_rows], &chal2, R::QS_DEGREE);
     inst.constraints(&mut qs, &chal2);
@@ -336,11 +353,13 @@ pub fn prove_commit<R: Relation>(
             b
         });
         g.update([&c[0], &c[1], &c[2], &c[3]]);
-        let mut d = [[0u8; 16]; 4];
+        let mut d = [[0u8; 20]; 4];
         let [d0, d1, d2, d3] = &mut d;
         g.squeeze([d0, d1, d2, d3]);
-        for (i, delta) in d.iter().enumerate() {
-            if !grinding_ok::<R::Params>(delta) {
+        for (i, out) in d.iter().enumerate() {
+            let delta: &[u8; 16] = out[..16].try_into().unwrap();
+            let extra: &[u8; 4] = out[16..20].try_into().unwrap();
+            if !grinding_ok::<R::Params>(delta) || !extra_grinding_ok(extra, R::EXTRA_GRIND_BITS) {
                 continue;
             }
             if bavc::open::<R::Params>(&pv.com, delta, &mut proof[p.off_open..p.off_delta]) {
@@ -427,6 +446,7 @@ pub fn verify_commit<R: Relation>(inst: &R, pending: PendingVerification<'_, R>,
 
     const {
         assert!(R::QS_DEGREE >= 2 && R::QS_DEGREE <= MAX_QS_DEGREE);
+        assert!(R::EXTRA_GRIND_BITS <= 32);
     }
     let qs_proof = &proof[p.off_qs_proof..p.off_open];
     let mut qs = qs::Verifier::new(&vv.q[..p.witness_rows], vv.delta, &chal2, R::QS_DEGREE);
@@ -436,8 +456,9 @@ pub fn verify_commit<R: Relation>(inst: &R, pending: PendingVerification<'_, R>,
     let delta_bytes = &proof[p.off_delta..p.off_delta + 16];
     let mut h3 = Shake128::new();
     h3.update(&chal2).update(&qs_check).update(qs_proof).update(&proof[p.off_ctr..p.off_ctr + 4]).update_byte(11);
-    let delta_check: [u8; 16] = h3.finalize();
-    delta_check == delta_bytes
+    let h3_out: [u8; 20] = h3.finalize();
+    let extra: &[u8; 4] = h3_out[16..20].try_into().unwrap();
+    &h3_out[..16] == delta_bytes && extra_grinding_ok(extra, R::EXTRA_GRIND_BITS)
 }
 
 #[cfg(test)]
@@ -603,12 +624,13 @@ mod tests {
     }
 
     #[test]
-    fn roundtrip_degree_32() {
-        struct Toy32<P>(bool, PhantomData<P>);
-        impl<P: ParamSet> Relation for Toy32<P> {
+    fn roundtrip_degree_32_and_extra_grinding() {
+        struct Toy32<P, const EXTRA: usize>(bool, PhantomData<P>);
+        impl<P: ParamSet, const EXTRA: usize> Relation for Toy32<P, EXTRA> {
             type Params = P;
             const DST: &'static [u8] = b"toy32\0\0";
             const QS_DEGREE: usize = 32;
+            const EXTRA_GRIND_BITS: usize = EXTRA;
             const REUSE_CRT_WITNESS: bool = true;
             fn witness_bytes(&self) -> usize {
                 16
@@ -633,16 +655,27 @@ mod tests {
             }
         }
 
+        // Verify extra_grinding_ok boundary cases (including bits = 0 and bits = 32).
+        assert!(extra_grinding_ok(&[0xff; 4], 0));
+        assert!(extra_grinding_ok(&[0xfc, 0xff, 0xff, 0xff], 2));
+        assert!(!extra_grinding_ok(&[0xfd, 0xff, 0xff, 0xff], 2));
+        assert!(extra_grinding_ok(&[0; 4], 32));
+        assert!(!extra_grinding_ok(&[0, 0, 0, 0x80], 32));
+
         let mut w = [0xffu8; 16];
         for (all_one, byte0) in [(true, 0xff), (false, 0xfe)] {
             w[0] = byte0;
-            let pf = prove(&Toy32::<Em128f>(all_one, PhantomData), &w, &[3; 16]);
-            assert!(verify(&Toy32::<Em128f>(all_one, PhantomData), &pf));
-            assert!(!verify(&Toy32::<Em128f>(!all_one, PhantomData), &pf));
-            let ps = prove(&Toy32::<Em128s>(all_one, PhantomData), &w, &[4; 16]);
-            assert!(verify(&Toy32::<Em128s>(all_one, PhantomData), &ps));
-            assert!(!verify(&Toy32::<Em128s>(!all_one, PhantomData), &ps));
+            let pf = prove(&Toy32::<Em128f, 2>(all_one, PhantomData), &w, &[3; 16]);
+            assert!(verify(&Toy32::<Em128f, 2>(all_one, PhantomData), &pf));
+            assert!(!verify(&Toy32::<Em128f, 2>(!all_one, PhantomData), &pf));
+            let ps = prove(&Toy32::<Em128s, 2>(all_one, PhantomData), &w, &[4; 16]);
+            assert!(verify(&Toy32::<Em128s, 2>(all_one, PhantomData), &ps));
+            assert!(!verify(&Toy32::<Em128s, 2>(!all_one, PhantomData), &ps));
         }
+        // Verifier enforces EXTRA_GRIND_BITS: a proof ground with 0 extra bits fails a 16-bit check.
+        let unground = prove(&Toy32::<Em128f, 0>(false, PhantomData), &w, &[5; 16]);
+        assert!(verify(&Toy32::<Em128f, 0>(false, PhantomData), &unground));
+        assert!(!verify(&Toy32::<Em128f, 16>(false, PhantomData), &unground));
     }
 
     /// Toy relation for voleith test vectors: knowledge of w with w[2k] * w[2k + 1] = x[k] in

@@ -33,6 +33,16 @@ pub const VOLE_CHECK_CHALLENGE_BYTES: usize = 8 * 16 + 8;
 pub const QS_CHALLENGE_BYTES: usize = 3 * 16 + 8;
 pub const COMMIT_CHECK_BYTES: usize = 32;
 
+/// Smallest number of extra `H3` grinding zero bits `e` so that `qs_degree / 2^(128 + e)` does not
+/// exceed the degree-9 per-query QuickSilver soundness error `9 / 2^128`.
+pub const fn extra_grind_bits_for_degree(qs_degree: usize) -> usize {
+    let mut e = 0;
+    while qs_degree > (9 << e) {
+        e += 1;
+    }
+    e
+}
+
 /// A FAEST v3 VOLEitH parameter set at the 128-bit security level, with CRT VOLE masks.
 ///
 /// Delta is split among `TAU` small VOLEs (trees): the first `NUM_MAX_K` of them take `MIN_K + 1`
@@ -260,5 +270,19 @@ mod tests {
         // Degree-32 layout adds 55 * (32 - 9) = 1265 fixed bytes over degree 9.
         assert_eq!(Layout::new::<Em128f>(532, true, 32).proof_bytes, 4185 + 17 * 532);
         assert_eq!(Layout::new::<Em128s>(532, true, 32).proof_bytes, 3961 + 11 * 532);
+    }
+
+    #[test]
+    fn extra_grind_bits() {
+        assert_eq!(extra_grind_bits_for_degree(2), 0);
+        assert_eq!(extra_grind_bits_for_degree(9), 0);
+        assert_eq!(extra_grind_bits_for_degree(10), 1);
+        assert_eq!(extra_grind_bits_for_degree(16), 1);
+        assert_eq!(extra_grind_bits_for_degree(18), 1);
+        assert_eq!(extra_grind_bits_for_degree(19), 2);
+        assert_eq!(extra_grind_bits_for_degree(32), 2);
+        assert_eq!(extra_grind_bits_for_degree(36), 2);
+        assert_eq!(extra_grind_bits_for_degree(37), 3);
+        assert_eq!(extra_grind_bits_for_degree(MAX_QS_DEGREE), 3);
     }
 }
