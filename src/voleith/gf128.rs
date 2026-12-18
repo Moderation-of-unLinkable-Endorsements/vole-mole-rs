@@ -70,6 +70,13 @@ impl Wide {
     }
 
     #[inline(always)]
+    pub fn add_wide(&mut self, o: &Wide) {
+        self.lo ^= o.lo;
+        self.mid ^= o.mid;
+        self.hi ^= o.hi;
+    }
+
+    #[inline(always)]
     pub fn reduce(self) -> Block {
         let lo = self.lo ^ self.mid.shl64();
         let hi = self.hi ^ self.mid.shr64();
