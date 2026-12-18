@@ -74,7 +74,8 @@ jobs:
         simd128: [false, true]
     runs-on: ubuntu-latest
     env:
-      WASM_BINDGEN_USE_BROWSER: 1
+      # Run in a Web Worker so long synchronous tests don't block the renderer past ChromeDriver's 30s timeout.
+      WASM_BINDGEN_USE_DEDICATED_WORKER: 1
       WASM_BINDGEN_TEST_TIMEOUT: 120
       RUSTFLAGS: ${{ matrix.simd128 && '-C target-feature=+simd128' || '' }}
     steps:
