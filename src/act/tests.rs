@@ -442,8 +442,8 @@ fn serialization_roundtrip_and_validation() {
     let vk = sk.verify_key();
 
     // PendingCredential roundtrip, redacted Debug, validation, and tamper detection.
-    assert_eq!(PENDING_CREDENTIAL_BYTES, 40);
-    assert_eq!(PENDING_SPEND_BYTES, 48);
+    assert_eq!(PENDING_CREDENTIAL_BYTES, 48);
+    assert_eq!(PENDING_SPEND_BYTES, 56);
     let (pending_credential, req) = issue::issue_request_with_seed(vk, &ctx_cred, &[0x33; SEED_BYTES]);
     assert_eq!(format!("{pending_credential:?}"), "PendingCredential { .. }");
     let pending_credential_bytes = pending_credential.to_bytes();

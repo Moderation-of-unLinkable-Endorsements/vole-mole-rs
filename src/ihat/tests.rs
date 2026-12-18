@@ -708,7 +708,7 @@ fn serialization_roundtrip_and_validation() {
     let anchors = AnchorSet::new([vk]).unwrap();
 
     // PendingEndorsement roundtrip, redacted Debug, length checks, and tamper detection.
-    assert_eq!(PENDING_ENDORSEMENT_BYTES, 16);
+    assert_eq!(PENDING_ENDORSEMENT_BYTES, 24);
     let (pending_endorsement, req) = issue::issue_request_with_seed(vk, &ctx_iss, &[0x55; SEED_BYTES]);
     assert_eq!(format!("{pending_endorsement:?}"), "PendingEndorsement { .. }");
     let pending_endorsement_bytes = pending_endorsement.to_bytes();

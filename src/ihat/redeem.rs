@@ -98,8 +98,8 @@ impl Relation for RedeemRelation<'_> {
     type Params = VoleithParams;
     const DST: Dst = REDEEM_PROOF_DST;
     const QS_DEGREE: usize = KeccakParams::QS_DEGREE;
-    // The witness starts with the 16-byte uniform commitment opening `r` that is never revealed
-    // and is thus safe to reuse for this purpose.
+    // The first 16 witness bytes are a prefix of the uniform, secret opening `r`, so they
+    // are safe to reuse for CRT masking.
     const REUSE_CRT_WITNESS: bool = true;
 
     fn witness_bytes(&self) -> usize {
@@ -160,7 +160,7 @@ pub const fn redeem_request_bytes(num_anchors: usize) -> usize {
     NF_BYTES + redeem_proof_bytes(num_anchors)
 }
 
-const _: () = assert!(redeem_proof_bytes(64) == if KeccakParams::QS_DEGREE == 9 { 12202 } else { 10067 });
+const _: () = assert!(redeem_proof_bytes(64) == if KeccakParams::QS_DEGREE == 9 { 12338 } else { 10203 });
 
 impl Endorsement {
     /// Generate a redemption request for `config` and `show_index`. `challenge_digest` binds the

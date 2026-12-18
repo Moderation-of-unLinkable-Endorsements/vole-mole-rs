@@ -134,7 +134,9 @@ pub const NF_BYTES: usize = 24;
 pub const CTX_BYTES: usize = 32;
 pub const CHALLENGE_DIGEST_BYTES: usize = 32;
 const SEED_BYTES: usize = 32;
-const R_BYTES: usize = 16;
+// Endorsements can share a context, so one guess for `r` can be checked against many targets.
+// With 192 bits, generic classical search still costs about 2^128 guesses for 2^64 targets.
+const R_BYTES: usize = 24;
 
 pub type Nullifier = [u8; NF_BYTES];
 pub type Context = [u8; CTX_BYTES];
@@ -197,7 +199,7 @@ fn put(state: &mut State, off: usize, b: &[u8]) {
 /// The initial state of [`commit`]:
 ///
 /// ```text
-/// 0       16         48                               96      100
+/// 0       24         56                               96      100
 /// +-------+----------+--------------------------------+-------+
 /// | r     | ctx_iss  | zeros                          | DST   |
 /// +-------+----------+--------------------------------+-------+
@@ -214,7 +216,7 @@ fn com_state(r: &Opening, ctx_iss: &Context) -> State {
 /// DST separates the nullifier from the commitment.
 ///
 /// ```text
-/// 0       16         48  50                           96      100
+/// 0       24         56  58                           96      100
 /// +-------+----------+---+----------------------------+-------+
 /// | r     | ctx_red  | i | zeros                      | DST   |
 /// +-------+----------+---+----------------------------+-------+
