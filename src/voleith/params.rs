@@ -20,8 +20,9 @@ use crate::voleith::bavc::HASH_LEN;
 use crate::voleith::crt::Crt;
 use crate::voleith::crt_tables::{em128f, em128s};
 
-/// Maximum QuickSilver degree of a relation.
-pub const MAX_QS_DEGREE: usize = 9;
+/// Maximum QuickSilver degree of a relation, limited by the gate hash width.
+pub const MAX_QS_DEGREE: usize = u64::BITS as usize - (VOLE_CHECK_MASKS - 1);
+const _: () = assert!(crt_num_masks(MAX_QS_DEGREE) <= u64::BITS as usize);
 /// Number of masks for the VOLE check.
 pub const VOLE_CHECK_MASKS: usize = 4;
 /// Number of CRT multiplication gates (the same for every parameter set).
@@ -151,7 +152,6 @@ impl Layout {
     pub const fn new<P: ParamSet>(witness_bytes: usize, reuse_crt_witness: bool, qs_degree: usize) -> Layout {
         assert!(2 <= qs_degree && qs_degree <= MAX_QS_DEGREE, "unsupported QuickSilver degree");
         let n_mask = crt_num_masks(qs_degree);
-        assert!((128 - P::DELTA_BITS) * n_mask <= 128);
         if reuse_crt_witness {
             assert!(
                 witness_bytes >= 16,
@@ -230,30 +230,35 @@ mod tests {
 
     #[test]
     fn separate_label_rows_layout() {
-        for wit in [1, 8, 16, 19, 343, 847] {
-            let sep_f = Layout::new::<Em128f>(wit, false, MAX_QS_DEGREE);
-            assert_eq!(sep_f.witness_rows, wit * 8);
-            assert_eq!(sep_f.corr_bytes, wit + 16);
-            assert_eq!(sep_f.corr_rows, (wit + 16) * 8);
-            assert_eq!(sep_f.label_row_offset, wit * 8);
-            assert_eq!(sep_f.off_qs_proof - sep_f.off_correction, wit);
-            let sep_s = Layout::new::<Em128s>(wit, false, MAX_QS_DEGREE);
-            assert_eq!(sep_s.witness_rows, wit * 8);
-            assert_eq!(sep_s.corr_bytes, wit + 16);
-            assert_eq!(sep_s.corr_rows, (wit + 16) * 8);
-            assert_eq!(sep_s.label_row_offset, wit * 8);
-            assert_eq!(sep_s.off_qs_proof - sep_s.off_correction, wit);
-            if wit >= 16 {
-                let reuse_f = Layout::new::<Em128f>(wit, true, MAX_QS_DEGREE);
-                assert_eq!(reuse_f.label_row_offset, 0);
-                assert_eq!(sep_f.proof_bytes - reuse_f.proof_bytes, (Em128f::TAU - 1) * 16);
-                assert_eq!(sep_f.proof_bytes - reuse_f.proof_bytes, 256);
+        for deg in [2, 9, 32, MAX_QS_DEGREE] {
+            for wit in [1, 8, 16, 19, 343, 847] {
+                let sep_f = Layout::new::<Em128f>(wit, false, deg);
+                assert_eq!(sep_f.witness_rows, wit * 8);
+                assert_eq!(sep_f.corr_bytes, wit + 16);
+                assert_eq!(sep_f.corr_rows, (wit + 16) * 8);
+                assert_eq!(sep_f.label_row_offset, wit * 8);
+                assert_eq!(sep_f.off_qs_proof - sep_f.off_correction, wit);
+                let sep_s = Layout::new::<Em128s>(wit, false, deg);
+                assert_eq!(sep_s.witness_rows, wit * 8);
+                assert_eq!(sep_s.corr_bytes, wit + 16);
+                assert_eq!(sep_s.corr_rows, (wit + 16) * 8);
+                assert_eq!(sep_s.label_row_offset, wit * 8);
+                assert_eq!(sep_s.off_qs_proof - sep_s.off_correction, wit);
+                if wit >= 16 {
+                    let reuse_f = Layout::new::<Em128f>(wit, true, deg);
+                    assert_eq!(reuse_f.label_row_offset, 0);
+                    assert_eq!(sep_f.proof_bytes - reuse_f.proof_bytes, (Em128f::TAU - 1) * 16);
+                    assert_eq!(sep_f.proof_bytes - reuse_f.proof_bytes, 256);
 
-                let reuse_s = Layout::new::<Em128s>(wit, true, MAX_QS_DEGREE);
-                assert_eq!(reuse_s.label_row_offset, 0);
-                assert_eq!(sep_s.proof_bytes - reuse_s.proof_bytes, (Em128s::TAU - 1) * 16);
-                assert_eq!(sep_s.proof_bytes - reuse_s.proof_bytes, 160);
+                    let reuse_s = Layout::new::<Em128s>(wit, true, deg);
+                    assert_eq!(reuse_s.label_row_offset, 0);
+                    assert_eq!(sep_s.proof_bytes - reuse_s.proof_bytes, (Em128s::TAU - 1) * 16);
+                    assert_eq!(sep_s.proof_bytes - reuse_s.proof_bytes, 160);
+                }
             }
         }
+        // Degree-32 layout adds 55 * (32 - 9) = 1265 fixed bytes over degree 9.
+        assert_eq!(Layout::new::<Em128f>(532, true, 32).proof_bytes, 4185 + 17 * 532);
+        assert_eq!(Layout::new::<Em128s>(532, true, 32).proof_bytes, 3961 + 11 * 532);
     }
 }

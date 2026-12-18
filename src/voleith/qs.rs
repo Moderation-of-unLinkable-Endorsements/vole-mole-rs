@@ -22,7 +22,7 @@
 //! degrees (or exceed the input degree, for lifts).
 
 use crate::voleith::block::Block;
-use crate::voleith::gf128::{EMBED_BASIS, HashKey, Wide, mul};
+use crate::voleith::gf128::{EMBED_BASIS, HashKey, Hasher, Wide, mul};
 use crate::voleith::params::MAX_QS_DEGREE;
 
 pub trait Qs {
@@ -78,54 +78,66 @@ pub trait Qs {
     }
 }
 
-/// Polynomial hashes of up to N coefficient streams under two keys, sharing positions. Only the
-/// first `num_streams` streams are hashed, where `num_streams` is passed to [`Hashers::next`] and
-/// [`Hashers::finalize`]; the rest stay zero.
-struct Hashers<const N: usize> {
+/// Polynomial hashes of `len` coefficient streams under two keys, sharing positions.
+struct Hashers {
     k: HashKey,
     k64: HashKey,
-    state: [Block; N],
-    state64: [Block; N],
-    buf: [[Block; 8]; N],
-    used: [u8; N],
+    len: usize,
+    /// Smallest stream index ever written (depends only on public constraint degrees).
+    active_from: usize,
+    state: Vec<Block>,
+    state64: Vec<Block>,
+    buf: Vec<[Block; 8]>,
+    used: Vec<u8>,
     n: usize,
 }
 
-impl<const N: usize> Hashers<N> {
-    fn new(k: Block, k64: Block) -> Self {
+impl Hashers {
+    fn new(len: usize, k: Block, k64: Block) -> Self {
         Hashers {
             k: HashKey::new(k),
             k64: HashKey::new(k64),
-            state: [Block::ZERO; N],
-            state64: [Block::ZERO; N],
-            buf: [[Block::ZERO; 8]; N],
-            used: [0; N],
+            len,
+            active_from: len,
+            state: vec![Block::ZERO; len],
+            state64: vec![Block::ZERO; len],
+            buf: vec![[Block::ZERO; 8]; len],
+            used: vec![0; len],
             n: 0,
         }
     }
 
     #[inline(always)]
     fn set(&mut self, s: usize, x: Block) {
+        if s < self.active_from {
+            self.active_from = s;
+        }
         self.buf[s][self.n] = x;
         self.used[s] |= 1 << self.n;
     }
 
     #[inline(always)]
-    fn next(&mut self, num_streams: usize) {
+    fn next(&mut self) {
         self.n += 1;
         if self.n == 8 {
-            self.flush(8, num_streams);
+            self.flush(8);
             self.n = 0;
         }
     }
 
     #[inline(always)]
-    fn flush(&mut self, r: usize, num_streams: usize) {
-        debug_assert!(num_streams <= N);
-        for s in 0..num_streams {
-            let mut a = Wide::mul(self.state[s], self.k.pow(r));
-            let mut a64 = Wide::mul(self.state64[s], self.k64.pow(r));
+    fn flush(&mut self, r: usize) {
+        let kr = self.k.pow(r);
+        let k64r = self.k64.pow(r);
+        for s in self.active_from..self.len {
             let used = self.used[s];
+            if used == 0 {
+                self.state[s] = mul(self.state[s], kr);
+                self.state64[s] = mul(self.state64[s], k64r);
+                continue;
+            }
+            let mut a = Wide::mul(self.state[s], kr);
+            let mut a64 = Wide::mul(self.state64[s], k64r);
             for j in 0..r {
                 if used & (1 << j) != 0 {
                     let x = self.buf[s][j];
@@ -144,9 +156,9 @@ impl<const N: usize> Hashers<N> {
         }
     }
 
-    fn finalize(mut self, num_streams: usize) -> ([Block; N], [Block; N]) {
+    fn finalize(mut self) -> (Vec<Block>, Vec<Block>) {
         if self.n > 0 {
-            self.flush(self.n, num_streams);
+            self.flush(self.n);
         }
         (self.state, self.state64)
     }
@@ -183,7 +195,7 @@ pub struct Prover<'a> {
     macs: &'a [Block],
     hc: [Block; 2],
     degree: usize,
-    h: Hashers<MAX_QS_DEGREE>,
+    h: Hashers,
 }
 
 impl<'a> Prover<'a> {
@@ -191,18 +203,19 @@ impl<'a> Prover<'a> {
     pub fn new(witness: &'a [u8], macs: &'a [Block], chal: &[u8], degree: usize) -> Self {
         assert!((2..=MAX_QS_DEGREE).contains(&degree));
         let (hc0, hc1, k, k64) = parse_challenge(chal);
-        Prover { witness, macs, hc: [hc0, hc1], degree, h: Hashers::new(k, k64) }
+        Prover { witness, macs, hc: [hc0, hc1], degree, h: Hashers::new(degree, k, k64) }
     }
 
     /// Returns the check value and writes the proof (`degree - 1` blocks).
     pub fn prove(self, u_mask: &[Block], v_mask: &[Block], proof: &mut [u8]) -> [u8; 16] {
-        let mut masks = [Block::ZERO; MAX_QS_DEGREE];
+        assert_eq!(proof.len(), (self.degree - 1) * 16);
+        let mut masks = vec![Block::ZERO; self.degree];
         for i in 0..self.degree - 1 {
             masks[i] ^= v_mask[i];
             masks[i + 1] = u_mask[i];
         }
         let hc = self.hc;
-        let (h, h64) = self.h.finalize(self.degree);
+        let (h, h64) = self.h.finalize();
         let mut check = [0u8; 16];
         for i in 0..self.degree {
             let mut acc = Wide::from(masks[i]);
@@ -358,7 +371,7 @@ impl Qs for Prover<'_> {
         for i in 0..D {
             self.h.set(s + i, x.c[i]);
         }
-        self.h.next(self.degree);
+        self.h.next();
     }
 }
 
@@ -366,11 +379,14 @@ impl Qs for Prover<'_> {
 
 pub struct Verifier<'a> {
     keys: &'a [Block],
-    /// delta_pow[k] = Delta^k.
-    delta_pow: [Block; MAX_QS_DEGREE + 1],
+    /// delta_pow[k] = Delta^k for k in 0..=degree.
+    delta_pow: Vec<Block>,
     hc: [Block; 2],
     degree: usize,
-    h: Hashers<1>,
+    k: HashKey,
+    k64: HashKey,
+    h: Hasher,
+    h64: Hasher,
 }
 
 impl<'a> Verifier<'a> {
@@ -379,24 +395,34 @@ impl<'a> Verifier<'a> {
     pub fn new(keys: &'a [Block], delta: Block, chal: &[u8], degree: usize) -> Self {
         assert!((2..=MAX_QS_DEGREE).contains(&degree));
         let (hc0, hc1, k, k64) = parse_challenge(chal);
-        let mut delta_pow = [ONE; MAX_QS_DEGREE + 1];
-        for i in 1..=MAX_QS_DEGREE {
+        let mut delta_pow = vec![ONE; degree + 1];
+        for i in 1..=degree {
             delta_pow[i] = mul(delta_pow[i - 1], delta);
         }
-        Verifier { keys, delta_pow, hc: [hc0, hc1], degree, h: Hashers::new(k, k64) }
+        Verifier {
+            keys,
+            delta_pow,
+            hc: [hc0, hc1],
+            degree,
+            k: HashKey::new(k),
+            k64: HashKey::new(k64),
+            h: Hasher::new(),
+            h64: Hasher::new(),
+        }
     }
 
     pub fn verify(self, q_mask: &[Block], proof: &[u8]) -> [u8; 16] {
-        let dp = self.delta_pow;
+        assert_eq!(proof.len(), (self.degree - 1) * 16);
+        let dp = &self.delta_pow;
         let mut mask = Wide::from(q_mask[0]);
         for i in 1..self.degree - 1 {
             mask.add_mul(Block::load(&proof[16 * (i - 1)..]) ^ q_mask[i], dp[i]);
         }
         mask.add_mul(Block::load(&proof[16 * (self.degree - 2)..]), dp[self.degree - 1]);
-        let hc = self.hc;
-        let (h, h64) = self.h.finalize(1);
-        mask.add_mul(hc[0], h[0]);
-        mask.add_mul(hc[1], h64[0]);
+        let h = self.h.finalize(&self.k);
+        let h64 = self.h64.finalize(&self.k64);
+        mask.add_mul(self.hc[0], h);
+        mask.add_mul(self.hc[1], h64);
         mask.reduce().to_bytes()
     }
 }
@@ -491,7 +517,65 @@ impl Qs for Verifier<'_> {
     fn add_constraint<const D: usize>(&mut self, x: &Block) {
         assert!(D <= self.degree, "constraint degree exceeds the relation's QuickSilver degree");
         let y = if D == self.degree { *x } else { mul(*x, self.delta_pow[self.degree - D]) };
-        self.h.set(0, y);
-        self.h.next(1);
+        self.h.update(&self.k, y);
+        self.h64.update(&self.k64, y);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run_mixed_degree_constraints<Q: Qs>(qs: &mut Q, degree: usize) {
+        // Emit >8 degree-2 constraints first (exercising inactive lower streams in flush),
+        // then higher-degree constraints, then more degree-2 constraints (exercising used == 0
+        // on previously active lower streams).
+        for i in 0..16 {
+            let b = qs.witness_bit(i);
+            qs.add_bit_constraint(&b);
+        }
+        if degree >= 32 {
+            let l1: [Q::Bit<1>; 32] = core::array::from_fn(|i| qs.witness_bit(i));
+            let l2: [Q::Bit<2>; 16] = core::array::from_fn(|i| qs.bit_mul(&l1[2 * i], &l1[2 * i + 1]));
+            let l4: [Q::Bit<4>; 8] = core::array::from_fn(|i| qs.bit_mul(&l2[2 * i], &l2[2 * i + 1]));
+            let l8: [Q::Bit<8>; 4] = core::array::from_fn(|i| qs.bit_mul(&l4[2 * i], &l4[2 * i + 1]));
+            let l16: [Q::Bit<16>; 2] = core::array::from_fn(|i| qs.bit_mul(&l8[2 * i], &l8[2 * i + 1]));
+            let l32: Q::Bit<32> = qs.bit_mul(&l16[0], &l16[1]);
+            let err = qs.bit_add(&l32, &qs.bit_const::<32>(true));
+            qs.add_constraint::<32>(&qs.bit_to_val(&err));
+        }
+        for i in 16..32 {
+            let b = qs.witness_bit(i);
+            qs.add_bit_constraint(&b);
+        }
+    }
+
+    #[test]
+    fn mixed_degrees_prover_matches_verifier() {
+        let witness = [0xffu8; 4];
+        let delta = Block::from_u64(0x1122_3344_5566_7788, 0x99aa_bbcc_ddee_ff01);
+        let macs: Vec<Block> =
+            (0..32).map(|i| Block::from_u64((i as u64 + 1).wrapping_mul(0x9e37_79b9), i as u64)).collect();
+        let keys: Vec<Block> = macs.iter().map(|&m| m ^ delta).collect();
+        let chal: [u8; 56] = core::array::from_fn(|i| (i as u8).wrapping_mul(53) ^ 0x3c);
+
+        for degree in [2, 9, 16, 32, MAX_QS_DEGREE] {
+            let u_mask: Vec<Block> =
+                (0..degree - 1).map(|i| Block::from_u64(i as u64 ^ 0xaa55, (i as u64).wrapping_mul(17))).collect();
+            let v_mask: Vec<Block> =
+                (0..degree - 1).map(|i| Block::from_u64(i as u64 ^ 0x55aa, (i as u64).wrapping_mul(31))).collect();
+            let q_mask: Vec<Block> = (0..degree - 1).map(|i| v_mask[i] ^ mul(u_mask[i], delta)).collect();
+
+            let mut prover = Prover::new(&witness, &macs, &chal, degree);
+            run_mixed_degree_constraints(&mut prover, degree);
+            let mut proof = vec![0u8; (degree - 1) * 16];
+            let p_check = prover.prove(&u_mask, &v_mask, &mut proof);
+
+            let mut verifier = Verifier::new(&keys, delta, &chal, degree);
+            run_mixed_degree_constraints(&mut verifier, degree);
+            let v_check = verifier.verify(&q_mask, &proof);
+
+            assert_eq!(p_check, v_check, "degree={degree}");
+        }
     }
 }

@@ -59,12 +59,11 @@ fn hash_rows(ch: &Challenge, rows: &[Block], hash_extra: &[Block]) -> [Block; 5]
     core::array::from_fn(|i| hs[i].finalize(&ch.keys[i]))
 }
 
-/// Hash the bits of `u` (LSB first) followed by the `n_hash_extra` masks (between 1 and 8 of them).
+/// Hash the bits of `u` (LSB first) followed by the `hash_extra` masks (at least one).
 fn hash_bits(ch: &Challenge, u: &[u8], hash_extra: &[Block]) -> [Block; 5] {
     // The challenge is public, but `u` is secret. Don't index a table with its bytes:
     // the proof publishes `u ^ witness`, so leaking `u` can expose witness bits.
-    let n = hash_extra.len();
-    assert!((1..=8).contains(&n));
+    assert!(!hash_extra.is_empty());
     core::array::from_fn(|i| {
         let k = &ch.keys[i];
         let k8 = k.pow(8);
@@ -76,12 +75,16 @@ fn hash_bits(ch: &Challenge, u: &[u8], hash_extra: &[Block]) -> [Block; 5] {
             }
             s = mul(s, k8) ^ byte_sum;
         }
-        let mut acc = Wide::mul(s, k.pow(n));
-        for (j, &m) in hash_extra[..n - 1].iter().enumerate() {
-            acc.add_mul(m, k.pow(n - 1 - j));
+        for chunk in hash_extra.chunks(8) {
+            let r = chunk.len();
+            let mut acc = Wide::mul(s, k.pow(r));
+            for (j, &m) in chunk[..r - 1].iter().enumerate() {
+                acc.add_mul(m, k.pow(r - 1 - j));
+            }
+            acc.add(chunk[r - 1]);
+            s = acc.reduce();
         }
-        acc.add(hash_extra[n - 1]);
-        acc.reduce()
+        s
     })
 }
 
@@ -146,9 +149,9 @@ mod tests {
         }
         let ch = Challenge::load(&chal);
         let u: Vec<u8> = (0..19u8).map(|i| i.wrapping_mul(73) ^ 0xa5).collect();
-        for n_hash_extra in 1..=8 {
+        for n_hash_extra in [1, 2, 3, 4, 5, 6, 7, 8, 9, 15, 31, 60] {
             let mask: Vec<Block> =
-                (0..n_hash_extra).map(|i| Block::from_u64(i as u64 * 0x9e37_79b9, !i as u64)).collect();
+                (0..n_hash_extra).map(|i| Block::from_u64(i as u64 * 0x9e37_79b9, !(i as u64))).collect();
             check_hash_bits(&ch, &u, &mask);
         }
     }
