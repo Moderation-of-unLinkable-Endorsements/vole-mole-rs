@@ -93,8 +93,8 @@ jobs:
           v=$(cargo pkgid wasm-bindgen | cut -d@ -f2)
           f=wasm-bindgen-$v-x86_64-unknown-linux-musl.tar.gz
           cd "$RUNNER_TEMP"
-          curl -fsSLO "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$v/$f"
-          curl -fsSLO "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$v/$f.sha256sum"
+          curl -fsSLO --retry 3 "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$v/$f"
+          curl -fsSLO --retry 3 "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$v/$f.sha256sum"
           echo "$(cut -d" " -f1 "$f.sha256sum")  $f" | sha256sum -c
           tar -xzf "$f" -C ~/.cargo/bin --strip-components=1 --wildcards "*/wasm-bindgen*"
           echo "CHROMEDRIVER=$CHROMEWEBDRIVER/chromedriver" >> "$GITHUB_ENV"
