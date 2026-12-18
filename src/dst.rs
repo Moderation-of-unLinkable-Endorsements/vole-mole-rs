@@ -94,7 +94,7 @@ define_dsts! {
     act = (2, crate::act::VERSION) {
         COM = 1,
         TAG = 2,
-        ISSUE_PROOF = 3,
+        // 3 was ISSUE_PROOF (issuance is proof-free).
         ISSUE_SEED = 4,
         SPEND_PROOF = 5,
         SPEND_SEED = 6,

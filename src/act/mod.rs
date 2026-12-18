@@ -14,11 +14,13 @@
 
 //! VOLE-ACT: An Anonymous Credit Token (ACT) from VOLE-in-the-Head and UOV.
 //!
-//! An ACT is a moderator credential: a Client obtains a credential holding an initial balance
-//! assigned by the Moderator. Spending from a credential consumes it and returns an updated
-//! credential with the new balance. The Moderator learns the amount spent, but not the balance,
-//! and can't link spends to each other or to issuance. The Moderator can also refund an amount
-//! into the updated credential.
+//! The Moderator chooses the entire initial state of an ACT: the Client's starting balance.
+//! This lets the Client obtain a credential without an issuance proof. Hiding any part of the
+//! initial state from the Moderator would require adding an issuance proof akin to IHAT.
+//!
+//! Each spend consumes the credential and returns a new one with the updated balance. The Moderator
+//! learns the amount spent, but not the balance, and can't link spends to each other or to
+//! issuance. The Moderator can also refund an amount into the updated credential.
 //!
 //! Credentials are bound to a credential context `ctx_cred`, for example to limit the epoch in
 //! which they were issued. Contexts are application-defined 32-byte values (for example, the hash
@@ -52,8 +54,8 @@
 //!
 //! // Issue.
 //! //
-//! // Client: Request a credential.
-//! let (pending_credential, request) = act::issue_request(vk, &ctx_cred, &mut rng);
+//! // Client: Request a credential (no zero-knowledge proof required at issuance).
+//! let (pending_credential, request) = act::issue_request(&ctx_cred, &mut rng);
 //! // Moderator: Respond to a valid request, assigning an initial balance of 100.
 //! let response = act::issue_response(&sk, &request, &ctx_cred, 100).expect("valid request");
 //! // Client: Finalize the credential.
@@ -91,8 +93,8 @@ use crate::circuit::keccak800::{self, InputMap, Params, State, init_state, input
 use crate::circuit::uov::{Combination, qs_eval_combined_public_map};
 use crate::circuit::{add_bit_constraints, add_output_constraints};
 use crate::dst::act::{
-    COM as COM_DST, ISSUE_PROOF as ISSUE_PROOF_DST, ISSUE_SEED as ISSUE_SEED_DST, SPEND_COMBINE as SPEND_COMBINE_DST,
-    SPEND_PROOF as SPEND_PROOF_DST, SPEND_SEED as SPEND_SEED_DST, TAG as TAG_DST,
+    COM as COM_DST, ISSUE_SEED as ISSUE_SEED_DST, SPEND_COMBINE as SPEND_COMBINE_DST, SPEND_PROOF as SPEND_PROOF_DST,
+    SPEND_SEED as SPEND_SEED_DST, TAG as TAG_DST,
 };
 use crate::dst::{Dst, Hash};
 use crate::uov::{self, M, N, Preimage};
@@ -135,7 +137,7 @@ pub const ISSUE_RESPONSE_BYTES: usize = BALANCE_BYTES + N;
 pub type IssueResponse = [u8; ISSUE_RESPONSE_BYTES];
 pub type SpendResponse = [u8; SPEND_RESPONSE_BYTES];
 /// Length of a serialized [`Credential`].
-pub const CREDENTIAL_BYTES: usize = NF_BYTES + BALANCE_BYTES + R_BYTES + BALANCE_BYTES + N;
+pub const CREDENTIAL_BYTES: usize = NF_BYTES + BALANCE_BYTES + R_BYTES + BALANCE_BYTES + 1 + N;
 /// Length of a serialized [`PendingCredential`].
 pub const PENDING_CREDENTIAL_BYTES: usize = NF_BYTES + R_BYTES;
 /// Length of a serialized [`PendingSpend`].
@@ -179,7 +181,8 @@ const COM_END: usize = COM_OFF_R + R_BYTES;
 const TAG_OFF_C: usize = 0;
 const TAG_OFF_X: usize = TAG_OFF_C + COMMITMENT_BYTES;
 const TAG_OFF_CTX: usize = TAG_OFF_X + BALANCE_BYTES;
-const TAG_END: usize = TAG_OFF_CTX + CTX_BYTES;
+const TAG_OFF_INIT: usize = TAG_OFF_CTX + CTX_BYTES;
+const TAG_END: usize = TAG_OFF_INIT + 1;
 
 /// The initial state of [`commit`], with `t` encoded in little-endian:
 ///
@@ -197,19 +200,21 @@ fn com_state(nf: &Nullifier, t: Balance, r: &Opening) -> State {
     s
 }
 
-/// The initial state of [`tag`], with `x` encoded in little-endian:
+/// The initial state of [`tag`], with `x` encoded in little-endian and `is_init` encoded as
+/// `0x01` for freshly issued credentials or `0x00` for change credentials:
 ///
 /// ```text
-/// 0          32    40         72                      96      100
-/// +----------+-----+----------+-----------------------+-------+
-/// | c        | x   | ctx_cred | zeros                 | DST   |
-/// +----------+-----+----------+-----------------------+-------+
+/// 0          32    40         72        73            96      100
+/// +----------+-----+----------+---------+-------------+-------+
+/// | c        | x   | ctx_cred | is_init | zeros       | DST   |
+/// +----------+-----+----------+---------+-------------+-------+
 /// ```
-fn tag_state(c: &Commitment, x: Balance, ctx_cred: &Context) -> State {
+fn tag_state(c: &Commitment, x: Balance, ctx_cred: &Context, is_init: bool) -> State {
     let mut s = init_state::<TAG_END>(&TAG_DST);
     s[TAG_OFF_C..][..COMMITMENT_BYTES].copy_from_slice(c);
     s[TAG_OFF_X..][..BALANCE_BYTES].copy_from_slice(&x.to_le_bytes());
     s[TAG_OFF_CTX..][..CTX_BYTES].copy_from_slice(ctx_cred);
+    s[TAG_OFF_INIT] = u8::from(is_init);
     s
 }
 
@@ -219,18 +224,32 @@ fn commit(nf: &Nullifier, t: Balance, r: &Opening) -> Commitment {
     keccak800::keccak_p800(com_state(nf, t, r))[..COMMITMENT_BYTES].try_into().unwrap()
 }
 
-/// The UOV target signed for a commitment, refund, and credential context: a prefix of
+/// The UOV target signed for a commitment, refund/initial balance, credential context, and
+/// issuance flag (`is_init = true` at issuance, `false` for change credentials): a prefix of
 /// Keccak-p[800, 12] (the MiniSHAKE permutation) applied to the encoded inputs. The signature binds
-/// the credential to the context.
-fn tag(c: &Commitment, x: Balance, ctx_cred: &Context) -> uov::Target {
-    keccak800::keccak_p800(tag_state(c, x, ctx_cred))[..M].try_into().unwrap()
+/// the credential to `ctx_cred` and domain-separates freshly issued credentials from change
+/// credentials so the spend circuit can lazily enforce `t = 0` at first spend without an issuance
+/// proof.
+fn tag(c: &Commitment, x: Balance, ctx_cred: &Context, is_init: bool) -> uov::Target {
+    keccak800::keccak_p800(tag_state(c, x, ctx_cred, is_init))[..M].try_into().unwrap()
 }
 
 // Credentials.
 
-/// Expand a seed into (nf, r, rho).
-fn expand_seed(dst: &Dst, seed: &Seed) -> (Nullifier, Opening, ProveSeed) {
-    let mut h = Hash::new(dst);
+/// Expand an issuance seed into (nf, r).
+fn expand_issue_seed(seed: &Seed) -> (Nullifier, Opening) {
+    let mut h = Hash::new(&ISSUE_SEED_DST);
+    h.update(seed);
+    let mut h = h.xof();
+    let (mut nf, mut r) = ([0u8; NF_BYTES], [0u8; R_BYTES]);
+    h.squeeze(&mut nf);
+    h.squeeze(&mut r);
+    (nf, r)
+}
+
+/// Expand a spend seed into (nf, r, rho).
+fn expand_spend_seed(seed: &Seed) -> (Nullifier, Opening, ProveSeed) {
+    let mut h = Hash::new(&SPEND_SEED_DST);
     h.update(seed);
     let mut h = h.xof();
     let (mut nf, mut r, mut rho) = ([0u8; NF_BYTES], [0u8; R_BYTES], [0u8; PROVE_SEED_BYTES]);
@@ -251,6 +270,7 @@ pub struct Credential {
     t: Balance,
     r: Opening,
     x: Balance,
+    is_init: bool,
     s: Preimage,
 }
 
@@ -342,6 +362,7 @@ impl Credential {
         write_slice(&mut dst, &self.t.to_le_bytes());
         write_slice(&mut dst, &self.r);
         write_slice(&mut dst, &self.x.to_le_bytes());
+        write_slice(&mut dst, &[u8::from(self.is_init)]);
         write_slice(&mut dst, &self.s);
         debug_assert!(dst.is_empty());
         out
@@ -352,7 +373,9 @@ impl Credential {
     /// This does not verify the credential's UOV signature against a Moderator verification key;
     /// only deserialize bytes from trusted, authenticated local storage.
     ///
-    /// Returns [`Error::InvalidEncoding`] if `bytes.len() != CREDENTIAL_BYTES`.
+    /// Returns [`Error::InvalidEncoding`] if `bytes.len() != CREDENTIAL_BYTES`, if the encoded
+    /// issuance flag is not `0` or `1`, or if an initial credential encodes a nonzero committed
+    /// balance `t`.
     pub fn from_bytes(mut bytes: &[u8]) -> Result<Self, Error> {
         if bytes.len() != CREDENTIAL_BYTES {
             return Err(Error::InvalidEncoding);
@@ -361,9 +384,18 @@ impl Credential {
         let t = u64::from_le_bytes(read_array(&mut bytes));
         let r = read_array(&mut bytes);
         let x = u64::from_le_bytes(read_array(&mut bytes));
+        let [init_byte] = read_array(&mut bytes);
+        let is_init = match init_byte {
+            0 => false,
+            1 => true,
+            _ => return Err(Error::InvalidEncoding),
+        };
+        if is_init && t != 0 {
+            return Err(Error::InvalidEncoding);
+        }
         let s = read_array(&mut bytes);
         debug_assert!(bytes.is_empty());
-        Ok(Self { nf, t, r, x, s })
+        Ok(Self { nf, t, r, x, is_init, s })
     }
 }
 
