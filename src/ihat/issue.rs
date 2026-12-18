@@ -31,8 +31,8 @@ impl Relation for IssueRelation<'_> {
     type Params = VoleithParams;
     const DST: Dst = ISSUE_PROOF_DST;
     const QS_DEGREE: usize = KeccakParams::QS_DEGREE;
-    // The witness starts with the 16-byte uniform commitment opening `r` that is never revealed
-    // and is thus safe to reuse for this purpose.
+    // The first 16 witness bytes are a prefix of the uniform, secret opening `r`, so they
+    // are safe to reuse for CRT masking.
     const REUSE_CRT_WITNESS: bool = true;
 
     fn witness_bytes(&self) -> usize {
@@ -61,7 +61,7 @@ pub(super) fn encode_issue_witness(ctx_iss: &Context, r: &Opening) -> Vec<u8> {
 
 pub(super) const ISSUE_PROOF_BYTES: usize = voleith::proof_bytes::<IssueRelation>(ISSUE_WITNESS_BYTES);
 pub const ISSUE_REQUEST_BYTES: usize = M + ISSUE_PROOF_BYTES;
-const _: () = assert!(ISSUE_PROOF_BYTES == if KeccakParams::QS_DEGREE == 9 { 6592 } else { 6157 });
+const _: () = assert!(ISSUE_PROOF_BYTES == if KeccakParams::QS_DEGREE == 9 { 6728 } else { 6293 });
 
 /// Generate an IHAT issuance request for the given Anchor and issuance context.
 pub fn issue_request(

@@ -94,8 +94,8 @@ impl Relation for SpendRelation<'_> {
     type Params = VoleithParams;
     const DST: Dst = SPEND_PROOF_DST;
     const QS_DEGREE: usize = KeccakParams::QS_DEGREE;
-    // The witness starts with the 16-byte uniform commitment opening `r` that is never revealed
-    // and is thus safe to reuse for this purpose.
+    // The first 16 witness bytes are a prefix of the uniform, secret opening `r`, so they
+    // are safe to reuse for CRT masking.
     const REUSE_CRT_WITNESS: bool = true;
 
     fn witness_bytes(&self) -> usize {
@@ -199,7 +199,7 @@ pub(super) fn encode_spend_witness(st: &SpendState, d: Balance, ctx_cred: &Conte
 pub(super) const SPEND_PROOF_BYTES: usize = voleith::proof_bytes::<SpendRelation>(SPEND_WITNESS_BYTES);
 pub const SPEND_REQUEST_BYTES: usize = NF_BYTES + BALANCE_BYTES + COMMITMENT_BYTES + SPEND_PROOF_BYTES;
 pub const SPEND_RESPONSE_BYTES: usize = BALANCE_BYTES + N;
-const _: () = assert!(SPEND_PROOF_BYTES == if KeccakParams::QS_DEGREE == 9 { 17319 } else { 13484 });
+const _: () = assert!(SPEND_PROOF_BYTES == if KeccakParams::QS_DEGREE == 9 { 17591 } else { 13756 });
 
 const REQ_OFF_D: usize = NF_BYTES;
 const REQ_OFF_C_NEXT: usize = REQ_OFF_D + BALANCE_BYTES;

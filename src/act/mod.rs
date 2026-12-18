@@ -123,7 +123,7 @@ pub const CTX_BYTES: usize = 32;
 pub const CHALLENGE_DIGEST_BYTES: usize = 32;
 const COMMITMENT_BYTES: usize = 32;
 const SEED_BYTES: usize = 32;
-const R_BYTES: usize = 16;
+const R_BYTES: usize = 24;
 
 pub type Nullifier = [u8; NF_BYTES];
 pub type Context = [u8; CTX_BYTES];
@@ -184,7 +184,7 @@ const TAG_END: usize = TAG_OFF_CTX + CTX_BYTES;
 /// The initial state of [`commit`], with `t` encoded in little-endian:
 ///
 /// ```text
-/// 0        24    32      48                           96      100
+/// 0        24    32      56                           96      100
 /// +--------+-----+-------+----------------------------+-------+
 /// | nf     | t   | r     | zeros                      | DST   |
 /// +--------+-----+-------+----------------------------+-------+
