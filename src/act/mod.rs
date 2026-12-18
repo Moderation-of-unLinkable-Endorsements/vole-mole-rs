@@ -87,9 +87,7 @@ mod spend;
 pub use issue::{ISSUE_REQUEST_BYTES, issue_request, issue_response};
 pub use spend::{SPEND_REQUEST_BYTES, SPEND_RESPONSE_BYTES, verify_spend};
 
-use crate::circuit::keccak800::{
-    self, COMMITTED_STATES_BYTES, InputMap, OUTPUT_DEGREE, State, init_state, input_map, qs_byte, qs_input, qs_keccak,
-};
+use crate::circuit::keccak800::{self, InputMap, Params, State, init_state, input_map, qs_byte, qs_input};
 use crate::circuit::uov::{Combination, qs_eval_combined_public_map};
 use crate::circuit::{add_bit_constraints, add_output_constraints};
 use crate::dst::act::{
@@ -105,9 +103,13 @@ use crate::voleith::{self, PROVE_SEED_BYTES, ProveSeed, Relation};
 use crate::{read_array, write_slice};
 use rand_core::CryptoRng;
 
-/// The VOLEitH parameter set of the proofs. Changing it changes the proof sizes and the wire
+/// The proof parameters. Changing either changes the proof sizes and the wire
 /// format, and so requires a new [`VERSION`].
 type VoleithParams = voleith::Em128f;
+type KeccakParams = keccak800::Small;
+
+const OUTPUT_DEGREE: usize = KeccakParams::OUTPUT_DEGREE;
+const COMMITTED_STATES_BYTES: usize = KeccakParams::COMMITTED_STATES_BYTES;
 
 crate::keypair::define_keypair!("A Moderator");
 

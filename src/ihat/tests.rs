@@ -20,7 +20,6 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::*;
-use crate::circuit::keccak800::{NUM_COMMITTED_STATES, SEGMENT_START};
 use crate::kat::*;
 use crate::voleith::gf128::{EMBED_BASIS, Wide, mul};
 #[cfg(target_arch = "wasm32")]
@@ -168,7 +167,6 @@ fn generate_kat() -> Value {
             redemption witness and proof lengths depend on the number of Anchors.",
         "version": VERSION,
         "voleith_params": params_name::<VoleithParams>(),
-        "committed_states": &SEGMENT_START[1..=NUM_COMMITTED_STATES],
         "issue_witness_bytes": issue::ISSUE_WITNESS_BYTES,
         "issue_proof_bytes": issue::ISSUE_PROOF_BYTES,
         "cases": cases,
@@ -605,7 +603,7 @@ impl Qs for EvalQs {
         acc.reduce()
     }
     fn add_constraint<const D: usize>(&mut self, x: &Block) {
-        assert!(D <= OUTPUT_DEGREE);
+        assert!(D <= KeccakParams::QS_DEGREE);
         if !x.is_zero() {
             self.unsatisfied += 1;
         }

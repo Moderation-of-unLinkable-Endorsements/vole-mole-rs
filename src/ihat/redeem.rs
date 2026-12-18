@@ -99,7 +99,7 @@ pub(super) struct RedeemRelation<'a>(pub(super) RedeemInstance<'a>);
 impl Relation for RedeemRelation<'_> {
     type Params = VoleithParams;
     const DST: &'static [u8] = &REDEEM_PROOF_DST;
-    const QS_DEGREE: usize = OUTPUT_DEGREE;
+    const QS_DEGREE: usize = KeccakParams::QS_DEGREE;
     // The witness starts with the 16-byte uniform commitment opening `r` that is never revealed
     // and is thus safe to reuse for this purpose.
     const REUSE_CRT_WITNESS: bool = true;
@@ -119,10 +119,10 @@ impl Relation for RedeemRelation<'_> {
         add_range_constraints(q, REDEEM_WIT_OFF_SHOW_INDEX, redeem_wit_off_eq(x.anchors.len()), x.max_shows);
         let com_public = com_state(&[0; NF_KEY_BYTES], &x.ctx_iss, &[0; R_BYTES]);
         let com_in = qs_input(q, &com_public, &REDEEM_COM_TO_WIT);
-        let com_out = qs_keccak(q, &com_in, REDEEM_WIT_OFF_COM_STATES, 8 * M);
+        let com_out = KeccakParams::qs_keccak(q, &com_in, REDEEM_WIT_OFF_COM_STATES, 8 * M);
         let der_public = derive_state(&[0; NF_KEY_BYTES], &x.ctx_red, 0);
         let der_in = qs_input(q, &der_public, &REDEEM_DERIVE_TO_WIT);
-        let der_out = qs_keccak(q, &der_in, REDEEM_WIT_OFF_DERIVE_STATES, 8 * NF_BYTES);
+        let der_out = KeccakParams::qs_keccak(q, &der_in, REDEEM_WIT_OFF_DERIVE_STATES, 8 * NF_BYTES);
         add_output_constraints(q, &der_out, &x.nf);
         add_signature_constraint(q, x.anchors, &b, REDEEM_WIT_OFF_S, &com_out, chal2, &REDEEM_COMBINE_DST);
     }
@@ -147,8 +147,8 @@ pub(super) fn encode_redeem_witness(
     w[REDEEM_WIT_OFF_NF_KEY..][..NF_KEY_BYTES].copy_from_slice(nf_key);
     w[REDEEM_WIT_OFF_SHOW_INDEX..][..SHOW_INDEX_BYTES].copy_from_slice(&show_index.to_le_bytes());
     w[REDEEM_WIT_OFF_S..][..N].copy_from_slice(s);
-    keccak800::encode_committed_states(&mut w[REDEEM_WIT_OFF_COM_STATES..], com_state(nf_key, ctx_iss, r));
-    keccak800::encode_committed_states(
+    KeccakParams::encode_committed_states(&mut w[REDEEM_WIT_OFF_COM_STATES..], com_state(nf_key, ctx_iss, r));
+    KeccakParams::encode_committed_states(
         &mut w[REDEEM_WIT_OFF_DERIVE_STATES..],
         derive_state(nf_key, ctx_red, show_index),
     );
@@ -167,7 +167,7 @@ pub const fn redeem_request_bytes(num_anchors: usize) -> usize {
     NF_BYTES + redeem_proof_bytes(num_anchors)
 }
 
-const _: () = assert!(redeem_proof_bytes(64) == 10339);
+const _: () = assert!(redeem_proof_bytes(64) == if KeccakParams::QS_DEGREE == 9 { 12474 } else { 10339 });
 
 impl Endorsement {
     /// Generate a redemption request for `config` and `show_index`. `challenge_digest` binds the

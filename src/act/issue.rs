@@ -32,7 +32,7 @@ pub(super) struct IssueRelation<'a> {
 impl Relation for IssueRelation<'_> {
     type Params = VoleithParams;
     const DST: &'static [u8] = &ISSUE_PROOF_DST;
-    const QS_DEGREE: usize = OUTPUT_DEGREE;
+    const QS_DEGREE: usize = KeccakParams::QS_DEGREE;
     // The witness starts with the 16-byte uniform commitment opening `r` that is never revealed
     // and is thus safe to reuse for this purpose.
     const REUSE_CRT_WITNESS: bool = true;
@@ -49,7 +49,7 @@ impl Relation for IssueRelation<'_> {
         add_bit_constraints(q, 8 * ISSUE_WITNESS_BYTES);
         let public = com_state(&[0; NF_BYTES], 0, &[0; R_BYTES]);
         let input = qs_input(q, &public, &ISSUE_COM_TO_WIT);
-        let out = qs_keccak(q, &input, ISSUE_WIT_OFF_STATES, 8 * COMMITMENT_BYTES);
+        let out = KeccakParams::qs_keccak(q, &input, ISSUE_WIT_OFF_STATES, 8 * COMMITMENT_BYTES);
         add_output_constraints(q, &out, &self.c);
     }
 }
@@ -58,13 +58,13 @@ pub(super) fn encode_issue_witness(nf: &Nullifier, r: &Opening) -> Vec<u8> {
     let mut w = vec![0u8; ISSUE_WITNESS_BYTES];
     w[ISSUE_WIT_OFF_R..][..R_BYTES].copy_from_slice(r);
     w[ISSUE_WIT_OFF_NF..][..NF_BYTES].copy_from_slice(nf);
-    keccak800::encode_committed_states(&mut w[ISSUE_WIT_OFF_STATES..], com_state(nf, 0, r));
+    KeccakParams::encode_committed_states(&mut w[ISSUE_WIT_OFF_STATES..], com_state(nf, 0, r));
     w
 }
 
 pub(super) const ISSUE_PROOF_BYTES: usize = voleith::proof_bytes::<IssueRelation>(ISSUE_WITNESS_BYTES);
 pub const ISSUE_REQUEST_BYTES: usize = COMMITMENT_BYTES + ISSUE_PROOF_BYTES;
-const _: () = assert!(ISSUE_PROOF_BYTES == 6565);
+const _: () = assert!(ISSUE_PROOF_BYTES == if KeccakParams::QS_DEGREE == 9 { 7000 } else { 6565 });
 
 /// Generate an ACT issuance request for the given Moderator and credential context.
 ///
