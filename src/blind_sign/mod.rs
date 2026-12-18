@@ -23,13 +23,9 @@
 //!
 //! # Domain Separation
 //!
-//! The blind signature is a building block for applications such as Privacy Pass tokens.
-//! Internally, its domain separation tags identify the blind signature, not the application.
-//! Applications should add domain separation to the message that's signed.
-//!
 //! Because the issuer signs the commitment without checking any properties of the message committed
-//! to (as in the ACT and IHAT issuance proofs), PoMFRIT is especially susceptible to attacks
-//! from key reuse. Users need to make sure to use the issuer key for PoMFRIT only.
+//! to (as in the IHAT issuance proof), PoMFRIT is especially susceptible to attacks from key reuse.
+//! Users need to make sure to use the issuance key for PoMFRIT only.
 //!
 //! # Example
 //!

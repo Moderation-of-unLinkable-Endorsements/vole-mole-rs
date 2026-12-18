@@ -43,12 +43,12 @@ proof size. VOLE-IHAT and VOLE-ACT use the `Small` Keccak-p[800, 12] circuit.
 |           | `finalize_redeem` (N = 1) | Moderator | —       | 0.68 ms  |
 |           | `finalize_redeem` (N = 8) | Moderator | —       | 1.61 ms  |
 |           | `finalize_redeem` (N = 64)| Moderator | —       | 9.19 ms  |
-| VOLE-ACT  | `issue_request`           | Client    | 6733 B  | 1.11 ms  |
-|           | `issue_response`          | Issuer    | 127 B   | 0.38 ms  |
+| VOLE-ACT  | `issue_request`           | Client    | 32 B    | 597 ns   |
+|           | `issue_response`          | Moderator | 127 B   | 0.014 ms |
 |           | `finalize_issue`          | Client    | —       | 0.006 ms |
-|           | `spend_request`           | Client    | 13820 B | 2.89 ms  |
-|           | `verify_spend`            | Issuer    | —       | 0.88 ms  |
-|           | `issue_refund`            | Issuer    | 127 B   | 0.015 ms |
+|           | `spend_request`           | Client    | 13837 B | 2.81 ms  |
+|           | `verify_spend`            | Moderator | —       | 0.92 ms  |
+|           | `issue_refund`            | Moderator | 127 B   | 0.015 ms |
 |           | `finalize_spend`          | Client    | —       | 0.006 ms |
 
 ## License

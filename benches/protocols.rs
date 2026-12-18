@@ -78,8 +78,8 @@ fn bench_act(c: &mut Criterion) {
     let mut g = c.benchmark_group("act");
     g.sample_size(30).measurement_time(Duration::from_secs(3));
 
-    g.bench_function("issue_request", |b| b.iter(|| black_box(act::issue_request(pk, &ctx_cred, &mut rng))));
-    let (pending_credential, req) = act::issue_request(pk, &ctx_cred, &mut rng);
+    g.bench_function("issue_request", |b| b.iter(|| black_box(act::issue_request(&ctx_cred, &mut rng))));
+    let (pending_credential, req) = act::issue_request(&ctx_cred, &mut rng);
     g.bench_function("issue_response", |b| {
         b.iter(|| black_box(act::issue_response(&sk, &req, &ctx_cred, T_INIT).unwrap()))
     });
