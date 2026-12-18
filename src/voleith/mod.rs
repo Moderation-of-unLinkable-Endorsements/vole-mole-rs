@@ -54,7 +54,9 @@ use core::marker::PhantomData;
 
 use block::Block;
 use hash::{Shake128, Shake128X4};
-use params::{COMMIT_CHECK_BYTES, Layout, QS_CHALLENGE_BYTES, VOLE_CHECK_CHALLENGE_BYTES, VOLE_CHECK_PROOF_BYTES};
+use params::{
+    COMMIT_CHECK_BYTES, Layout, MAX_QS_DEGREE, QS_CHALLENGE_BYTES, VOLE_CHECK_CHALLENGE_BYTES, VOLE_CHECK_PROOF_BYTES,
+};
 pub use params::{Em128f, ParamSet};
 use qs::Qs;
 
@@ -312,6 +314,9 @@ pub fn prove_commit<R: Relation>(
     }
     let chal2 = finish_chal2(h2, inst, delayed_instance, chal2_binder, corr);
 
+    const {
+        assert!(R::QS_DEGREE >= 2 && R::QS_DEGREE <= MAX_QS_DEGREE);
+    }
     let mut qs = qs::Prover::new(&witness, &pv.v[..p.witness_rows], &chal2, R::QS_DEGREE);
     inst.constraints(&mut qs, &chal2);
     let qs_check = qs.prove(&pv.u_mask, &pv.v_mask, &mut proof[p.off_qs_proof..p.off_open]);
@@ -420,6 +425,9 @@ pub fn verify_commit<R: Relation>(inst: &R, pending: PendingVerification<'_, R>,
         *q ^= vv.delta & Block::mask(((corr[i / 8] >> (i % 8)) & 1) as u64);
     }
 
+    const {
+        assert!(R::QS_DEGREE >= 2 && R::QS_DEGREE <= MAX_QS_DEGREE);
+    }
     let qs_proof = &proof[p.off_qs_proof..p.off_open];
     let mut qs = qs::Verifier::new(&vv.q[..p.witness_rows], vv.delta, &chal2, R::QS_DEGREE);
     inst.constraints(&mut qs, &chal2);
@@ -445,7 +453,7 @@ mod tests {
     impl<P: ParamSet, const W: usize, const REUSE: bool> Relation for Toy<P, W, REUSE> {
         type Params = P;
         const DST: &'static [u8] = b"toy\0\0\0\0";
-        const QS_DEGREE: usize = params::MAX_QS_DEGREE;
+        const QS_DEGREE: usize = 9;
         const REUSE_CRT_WITNESS: bool = REUSE;
         fn witness_bytes(&self) -> usize {
             W
@@ -594,6 +602,49 @@ mod tests {
         assert!(!verify(&Toy1::<Em128s>(y ^ 1, PhantomData), &proof_s));
     }
 
+    #[test]
+    fn roundtrip_degree_32() {
+        struct Toy32<P>(bool, PhantomData<P>);
+        impl<P: ParamSet> Relation for Toy32<P> {
+            type Params = P;
+            const DST: &'static [u8] = b"toy32\0\0";
+            const QS_DEGREE: usize = 32;
+            const REUSE_CRT_WITNESS: bool = true;
+            fn witness_bytes(&self) -> usize {
+                16
+            }
+            fn hash_instance(&self, h: &mut Shake128) {
+                h.update_byte(u8::from(self.0));
+            }
+            fn constraints<Q: Qs>(&self, q: &mut Q, _chal2: &[u8; QS_CHALLENGE_BYTES]) {
+                for i in 0..128 {
+                    let b = q.witness_bit(i);
+                    q.add_bit_constraint(&b);
+                }
+                // Degree-32 AND of the first 32 witness bits equals self.0.
+                let l1: [Q::Bit<1>; 32] = core::array::from_fn(|i| q.witness_bit(i));
+                let l2: [Q::Bit<2>; 16] = core::array::from_fn(|i| q.bit_mul(&l1[2 * i], &l1[2 * i + 1]));
+                let l4: [Q::Bit<4>; 8] = core::array::from_fn(|i| q.bit_mul(&l2[2 * i], &l2[2 * i + 1]));
+                let l8: [Q::Bit<8>; 4] = core::array::from_fn(|i| q.bit_mul(&l4[2 * i], &l4[2 * i + 1]));
+                let l16: [Q::Bit<16>; 2] = core::array::from_fn(|i| q.bit_mul(&l8[2 * i], &l8[2 * i + 1]));
+                let l32: Q::Bit<32> = q.bit_mul(&l16[0], &l16[1]);
+                let err = q.bit_add(&l32, &q.bit_const::<32>(self.0));
+                q.add_constraint::<32>(&q.bit_to_val(&err));
+            }
+        }
+
+        let mut w = [0xffu8; 16];
+        for (all_one, byte0) in [(true, 0xff), (false, 0xfe)] {
+            w[0] = byte0;
+            let pf = prove(&Toy32::<Em128f>(all_one, PhantomData), &w, &[3; 16]);
+            assert!(verify(&Toy32::<Em128f>(all_one, PhantomData), &pf));
+            assert!(!verify(&Toy32::<Em128f>(!all_one, PhantomData), &pf));
+            let ps = prove(&Toy32::<Em128s>(all_one, PhantomData), &w, &[4; 16]);
+            assert!(verify(&Toy32::<Em128s>(all_one, PhantomData), &ps));
+            assert!(!verify(&Toy32::<Em128s>(!all_one, PhantomData), &ps));
+        }
+    }
+
     /// Toy relation for voleith test vectors: knowledge of w with w[2k] * w[2k + 1] = x[k] in
     /// GF(2^8) for each k, and all bits being bits. The products are checked as a random linear
     /// combination with coefficients derived from chal2.
@@ -603,7 +654,7 @@ mod tests {
     impl<P: ParamSet, const PREFIX: usize, const REUSE: bool> Relation for KatToy<P, PREFIX, REUSE> {
         type Params = P;
         const DST: &'static [u8] = b"voletoy";
-        const QS_DEGREE: usize = params::MAX_QS_DEGREE;
+        const QS_DEGREE: usize = 9;
         const REUSE_CRT_WITNESS: bool = REUSE;
         fn witness_bytes(&self) -> usize {
             KAT_WITNESS_BYTES
@@ -753,12 +804,8 @@ mod tests {
             let witness_bytes = KAT_WITNESS_BYTES;
             let reuse_crt_witness = case.get("reuse_crt_witness")?.as_bool()?;
             match (key, case.get("params")?.as_str()?) {
-                ("proof", "Em128f") => {
-                    Some((0, Layout::new::<Em128f>(witness_bytes, reuse_crt_witness, params::MAX_QS_DEGREE)))
-                }
-                ("proof", "Em128s") => {
-                    Some((0, Layout::new::<Em128s>(witness_bytes, reuse_crt_witness, params::MAX_QS_DEGREE)))
-                }
+                ("proof", "Em128f") => Some((0, Layout::new::<Em128f>(witness_bytes, reuse_crt_witness, 9))),
+                ("proof", "Em128s") => Some((0, Layout::new::<Em128s>(witness_bytes, reuse_crt_witness, 9))),
                 _ => None,
             }
         });
@@ -841,7 +888,7 @@ mod tests {
     impl Relation for VarLen {
         type Params = Em128f;
         const DST: &'static [u8] = b"varlen\0";
-        const QS_DEGREE: usize = params::MAX_QS_DEGREE;
+        const QS_DEGREE: usize = 9;
         fn witness_bytes(&self) -> usize {
             self.0
         }

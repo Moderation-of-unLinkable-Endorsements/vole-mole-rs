@@ -15,7 +15,7 @@
 //! VOLE commitment with CRT VOLE masks (FAEST v3): SoftSpoken small VOLEs over the BAVC leaves,
 //! then lifted to a VOLE over GF(2^128).
 
-use crate::voleith::aes::{keygen_ctr, keygen_ctr_each};
+use crate::voleith::aes::keygen_ctr_each;
 use crate::voleith::bavc::{self, ProverCommitment, leaf_pos, vole_key_leaf};
 use crate::voleith::block::{Block, as_bytes, as_bytes_mut, zeroed};
 use crate::voleith::crt::{Crt, barrett_reduce, transpose_column_blocks};
@@ -82,9 +82,9 @@ fn small_vole(
     }
 }
 
-/// The gate hashes: the first 4 bytes of H(iv || e || L[e] || 5) for each gate e.
-fn gate_hashes(iv: Block, labels: &[Block; N_MULT], offset: Block) -> [u32; N_MULT] {
-    let mut out = [0u32; N_MULT];
+/// The gate hashes: the first 8 bytes of H(iv || e || L[e] || 5) for each gate e.
+fn gate_hashes(iv: Block, labels: &[Block; N_MULT], offset: Block) -> [u64; N_MULT] {
+    let mut out = [0u64; N_MULT];
     let ivb = iv.to_bytes();
     let mut e = 0;
     while e + 4 <= N_MULT {
@@ -95,11 +95,11 @@ fn gate_hashes(iv: Block, labels: &[Block; N_MULT], offset: Block) -> [u32; N_MU
         let ls: [[u8; 16]; 4] = core::array::from_fn(|l| (labels[e + l] ^ offset).to_bytes());
         h.update(core::array::from_fn(|l| &ls[l][..]));
         h.update_1(&[5]);
-        let mut o = [[0u8; 4]; 4];
+        let mut o = [[0u8; 8]; 4];
         let [o0, o1, o2, o3] = &mut o;
         h.squeeze([o0, o1, o2, o3]);
         for l in 0..4 {
-            out[e + l] = u32::from_le_bytes(o[l]);
+            out[e + l] = u64::from_le_bytes(o[l]);
         }
         e += 4;
     }
@@ -107,13 +107,13 @@ fn gate_hashes(iv: Block, labels: &[Block; N_MULT], offset: Block) -> [u32; N_MU
         let mut h = Shake128::new();
         h.update(&ivb).update(&(e as u32).to_le_bytes());
         h.update(&(labels[e] ^ offset).to_bytes()).update_byte(5);
-        out[e] = u32::from_le_bytes(h.finalize());
+        out[e] = u64::from_le_bytes(h.finalize());
     }
     out
 }
 
 /// Row m: bit e is bit m of h[e].
-fn transpose_hashes(h: &[u32; N_MULT], m: usize) -> [u8; N_MULT_BYTES] {
+fn transpose_hashes(h: &[u64; N_MULT], m: usize) -> [u8; N_MULT_BYTES] {
     let mut out = [0u8; N_MULT_BYTES];
     for (e, &x) in h.iter().enumerate() {
         out[e / 8] |= (((x >> m) & 1) as u8) << (e % 8);
@@ -232,12 +232,14 @@ pub fn commit<P: ParamSet>(p: &Layout, seed: Block, iv: Block, proof: &mut [u8])
 
     // u_mask: u_low lifted by W_CRT, plus u_hi · M_TREE, where u_hi takes the next
     // 128 - DELTA_BITS bits of PRG output for each mask.
+    assert!(p.n_mask() <= 64);
     let hi_bits = 128 - P::DELTA_BITS;
-    let prg = {
-        let mut out = [[Block::ZERO; 1]; 1];
-        keygen_ctr(&[seed], iv, &[(1 << 31) - 1], 0, None, &mut out);
-        out[0][0].to_bytes()
+    let prg_blocks = {
+        let mut out = zeroed((hi_bits * p.n_mask()).div_ceil(128).max(1));
+        keygen_ctr_each(&[seed], iv, (1 << 31) - 1, out.len(), |j, x| out[j] = x[0]);
+        out
     };
+    let prg = as_bytes(&prg_blocks);
     let m_tree = Block::from_bytes(&crt.tables.m_tree);
     let ub = as_bytes(&u);
     let u_mask: Vec<Block> = (0..p.n_mask())
@@ -249,7 +251,7 @@ pub fn commit<P: ParamSet>(p: &Layout, seed: Block, iv: Block, proof: &mut [u8])
                 low |= (extract_bits(src, m * P::MAX_USED_K, P::tree_k(i)) as u128) << P::tree_col(i);
             }
             crt.w_crt(Block::from_u128(low))
-                ^ gf128::mul(Block::from_u64(extract_bits(&prg, m * hi_bits, hi_bits), 0), m_tree)
+                ^ gf128::mul(Block::from_u64(extract_bits(prg, m * hi_bits, hi_bits), 0), m_tree)
         })
         .collect();
 
@@ -315,6 +317,7 @@ pub fn reconstruct<P: ParamSet>(p: &Layout, iv: Block, proof: &[u8]) -> Option<(
     let (q, r_tildes) = lift_and_extract_masks::<P>(p, crt, &cols);
     drop(cols);
 
+    assert!(p.n_mask() <= 64);
     let gamma = crt.g_lift(delta_raw);
     let cmult = &proof[p.off_cmult..p.off_vole_check];
     let q_mask: Vec<Block> = (0..p.n_mask())
@@ -380,23 +383,33 @@ mod tests {
     }
 
     #[test]
+    fn vole_correlation_high_degree() {
+        for deg in [2, 16, 32, MAX_QS_DEGREE] {
+            vole_correlation::<Em128f>(32, true, deg);
+            vole_correlation::<Em128s>(32, true, deg);
+            vole_correlation::<Em128f>(32, false, deg);
+            vole_correlation::<Em128s>(32, false, deg);
+        }
+    }
+
+    #[test]
     fn vole_correlation_128f_reuse() {
         for wit in [16, 19, 256, 343] {
-            vole_correlation::<Em128f>(wit, true, MAX_QS_DEGREE);
+            vole_correlation::<Em128f>(wit, true, 9);
         }
     }
 
     #[test]
     fn vole_correlation_128s_reuse() {
         for wit in [16, 19, 256, 343] {
-            vole_correlation::<Em128s>(wit, true, MAX_QS_DEGREE);
+            vole_correlation::<Em128s>(wit, true, 9);
         }
     }
 
     #[test]
     fn vole_correlation_128f_separate_labels() {
         for wit in [1, 8, 16, 19, 256, 343] {
-            vole_correlation::<Em128f>(wit, false, MAX_QS_DEGREE);
+            vole_correlation::<Em128f>(wit, false, 9);
             vole_correlation::<Em128f>(wit, false, 2);
         }
     }
@@ -404,7 +417,7 @@ mod tests {
     #[test]
     fn vole_correlation_128s_separate_labels() {
         for wit in [1, 8, 16, 19, 256, 343] {
-            vole_correlation::<Em128s>(wit, false, MAX_QS_DEGREE);
+            vole_correlation::<Em128s>(wit, false, 9);
             vole_correlation::<Em128s>(wit, false, 2);
         }
     }
@@ -416,8 +429,8 @@ mod tests {
         let wit = 32;
         let iv = Block::from_u64(11, 22);
         let seed = Block::from_u64(33, 44);
-        let p_sep = Layout::new::<Em128f>(wit, false, MAX_QS_DEGREE);
-        let p_reuse = Layout::new::<Em128f>(wit, true, MAX_QS_DEGREE);
+        let p_sep = Layout::new::<Em128f>(wit, false, 9);
+        let p_reuse = Layout::new::<Em128f>(wit, true, 9);
 
         let mut proof_sep = vec![0u8; p_sep.proof_bytes];
         commit::<Em128f>(&p_sep, seed, iv, &mut proof_sep);
