@@ -99,7 +99,7 @@ pub(super) struct RedeemRelation<'a>(pub(super) RedeemInstance<'a>);
 impl Relation for RedeemRelation<'_> {
     type Params = VoleithParams;
     const DST: &'static [u8] = &REDEEM_PROOF_DST;
-    const QS_DEGREE: usize = 9;
+    const QS_DEGREE: usize = OUTPUT_DEGREE;
     // The witness starts with the 16-byte uniform commitment opening `r` that is never revealed
     // and is thus safe to reuse for this purpose.
     const REUSE_CRT_WITNESS: bool = true;
@@ -167,7 +167,7 @@ pub const fn redeem_request_bytes(num_anchors: usize) -> usize {
     NF_BYTES + redeem_proof_bytes(num_anchors)
 }
 
-const _: () = assert!(redeem_proof_bytes(64) == 12474);
+const _: () = assert!(redeem_proof_bytes(64) == 10339);
 
 impl Endorsement {
     /// Generate a redemption request for `config` and `show_index`. `challenge_digest` binds the

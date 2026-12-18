@@ -605,7 +605,7 @@ impl Qs for EvalQs {
         acc.reduce()
     }
     fn add_constraint<const D: usize>(&mut self, x: &Block) {
-        assert!(D <= crate::voleith::params::MAX_QS_DEGREE);
+        assert!(D <= OUTPUT_DEGREE);
         if !x.is_zero() {
             self.unsatisfied += 1;
         }
