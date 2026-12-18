@@ -93,7 +93,7 @@ pub(super) struct SpendRelation<'a> {
 impl Relation for SpendRelation<'_> {
     type Params = VoleithParams;
     const DST: &'static [u8] = &SPEND_PROOF_DST;
-    const QS_DEGREE: usize = OUTPUT_DEGREE;
+    const QS_DEGREE: usize = KeccakParams::QS_DEGREE;
     // The witness starts with the 16-byte uniform commitment opening `r` that is never revealed
     // and is thus safe to reuse for this purpose.
     const REUSE_CRT_WITNESS: bool = true;
@@ -131,7 +131,7 @@ impl Relation for SpendRelation<'_> {
         // V1: Com() and Tag().
         let public = com_state(&self.nf, 0, &[0; R_BYTES]);
         let input = qs_input(q, &public, &SPEND_COM_TO_WIT);
-        let com_out = qs_keccak(q, &input, SPEND_WIT_OFF_COM_STATES, 8 * COMMITMENT_BYTES);
+        let com_out = KeccakParams::qs_keccak(q, &input, SPEND_WIT_OFF_COM_STATES, 8 * COMMITMENT_BYTES);
         for (i, o) in com_out.iter().enumerate() {
             let ci = q.witness_bit(8 * SPEND_WIT_OFF_C + i);
             let x = q.bit_add(o, &q.bit_lift::<1, OUTPUT_DEGREE>(&ci));
@@ -140,7 +140,7 @@ impl Relation for SpendRelation<'_> {
         }
 
         let input = qs_input(q, &tag_state(&[0; COMMITMENT_BYTES], 0, &self.ctx_cred), &SPEND_TAG_TO_WIT);
-        let tag_out = qs_keccak(q, &input, SPEND_WIT_OFF_TAG_STATES, 8 * M);
+        let tag_out = KeccakParams::qs_keccak(q, &input, SPEND_WIT_OFF_TAG_STATES, 8 * M);
 
         let l = Combination::new(chal2, &SPEND_COMBINE_DST);
         let s: [Q::Val<1>; N] = core::array::from_fn(|i| q.witness_byte(SPEND_WIT_OFF_S + i));
@@ -156,7 +156,7 @@ impl Relation for SpendRelation<'_> {
         // V2: Com() of the updated state.
         let public = com_state(&[0; NF_BYTES], 0, &[0; R_BYTES]);
         let input = qs_input(q, &public, &SPEND_COM_NEXT_TO_WIT);
-        let out = qs_keccak(q, &input, SPEND_WIT_OFF_COM_NEXT_STATES, 8 * COMMITMENT_BYTES);
+        let out = KeccakParams::qs_keccak(q, &input, SPEND_WIT_OFF_COM_NEXT_STATES, 8 * COMMITMENT_BYTES);
         add_output_constraints(q, &out, &self.c_next);
     }
 }
@@ -187,9 +187,9 @@ pub(super) fn encode_spend_witness(st: &SpendState, d: Balance, ctx_cred: &Conte
     put(SPEND_WIT_OFF_S, &st.s);
     put(SPEND_WIT_OFF_K1, &carries(st.t, st.x).to_le_bytes());
     put(SPEND_WIT_OFF_K2, &carries(st.t_next, d).to_le_bytes());
-    keccak800::encode_committed_states(&mut w[SPEND_WIT_OFF_COM_STATES..], com_in);
-    keccak800::encode_committed_states(&mut w[SPEND_WIT_OFF_TAG_STATES..], tag_state(&c, st.x, ctx_cred));
-    keccak800::encode_committed_states(
+    KeccakParams::encode_committed_states(&mut w[SPEND_WIT_OFF_COM_STATES..], com_in);
+    KeccakParams::encode_committed_states(&mut w[SPEND_WIT_OFF_TAG_STATES..], tag_state(&c, st.x, ctx_cred));
+    KeccakParams::encode_committed_states(
         &mut w[SPEND_WIT_OFF_COM_NEXT_STATES..],
         com_state(&st.nf_next, st.t_next, &st.r_next),
     );
@@ -199,7 +199,7 @@ pub(super) fn encode_spend_witness(st: &SpendState, d: Balance, ctx_cred: &Conte
 pub(super) const SPEND_PROOF_BYTES: usize = voleith::proof_bytes::<SpendRelation>(SPEND_WITNESS_BYTES);
 pub const SPEND_REQUEST_BYTES: usize = NF_BYTES + BALANCE_BYTES + COMMITMENT_BYTES + SPEND_PROOF_BYTES;
 pub const SPEND_RESPONSE_BYTES: usize = BALANCE_BYTES + N;
-const _: () = assert!(SPEND_PROOF_BYTES == 13484);
+const _: () = assert!(SPEND_PROOF_BYTES == if KeccakParams::QS_DEGREE == 9 { 17319 } else { 13484 });
 
 const REQ_OFF_D: usize = NF_BYTES;
 const REQ_OFF_C_NEXT: usize = REQ_OFF_D + BALANCE_BYTES;

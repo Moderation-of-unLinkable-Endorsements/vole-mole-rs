@@ -15,21 +15,7 @@
 //! Keccak-p[800, 12], the permutation of [MiniSHAKE], and its QuickSilver arithmetization with
 //! committed intermediate states.
 //!
-//! The witness holds a single intermediate state after round 7 (`s7`, 100 bytes):
-//!
-//! ```text
-//! s0 ──[R_0..R_3 (deg 16)]──▶  meet before chi_4  ◀──[R_6^-1..R_4^-1 (deg 27)]── s7
-//!                                                                                │
-//!                                         out (n_out bits, deg 32) ◀──[R_7..R_11]┘
-//! ```
-//!
-//! Constraints are
-//!
-//!   R_3(R_2(R_1(R_0(s0)))) = R_4^-1(R_5^-1(R_6^-1(s7)))   (degree 16 vs 27)
-//!   out = R_11(R_10(R_9(R_8(R_7(s7)))))                   (degree 32, first n_out bits only)
-//!
-//! meeting just before chi of round 4. Putting the single degree-32 round at R_11 restricts the
-//! most expensive 16x16 polynomial products to the `n_out` output bits rather than all 800 bits.
+//! `Fast` commits s5 and s9 for cheaper proving; [Small] commits only s7 for smaller proofs.
 //!
 //! [MiniSHAKE]: https://eprint.iacr.org/2026/2363
 
@@ -63,11 +49,33 @@ pub const fn init_state<const FIELDS_END: usize>(dst: &Dst) -> State {
     s
 }
 
-pub const NUM_COMMITTED_STATES: usize = 1;
-pub const COMMITTED_STATES_BYTES: usize = NUM_COMMITTED_STATES * STATE_BYTES;
-pub const SEGMENT_START: [usize; 2] = [0, 7];
-/// Maximum QuickSilver constraint degree of the 1-state Keccak-p[800, 12] circuit.
-pub const OUTPUT_DEGREE: usize = 32;
+#[cfg(test)]
+mod fast;
+mod small;
+
+pub struct Small;
+#[cfg(test)]
+pub struct Fast;
+
+/// D is the output degree, which can be lower than the maximum constraint degree.
+pub trait Params<const D: usize> {
+    const OUTPUT_DEGREE: usize = D;
+    const QS_DEGREE: usize;
+    const COMMITTED_STATES: &'static [usize];
+    const COMMITTED_STATES_BYTES: usize = Self::COMMITTED_STATES.len() * STATE_BYTES;
+
+    fn encode_committed_states(out: &mut [u8], mut state: State) {
+        let mut start = 0;
+        for (k, &end) in Self::COMMITTED_STATES.iter().enumerate() {
+            keccak_p800_rounds(&mut state, start, end - start);
+            out[k * STATE_BYTES..(k + 1) * STATE_BYTES].copy_from_slice(&state);
+            start = end;
+        }
+    }
+
+    /// Evaluate the first `n_out` bits using the states committed at witness byte `wit_off`.
+    fn qs_keccak<Q: Qs>(q: &mut Q, state: &[Q::Bit<1>], wit_off: usize, n_out: usize) -> Vec<Q::Bit<D>>;
+}
 
 const W: usize = 32;
 
@@ -173,13 +181,6 @@ pub fn keccak_p800_rounds(state: &mut State, first: usize, n: usize) {
 pub fn keccak_p800(mut state: State) -> State {
     keccak_p800_rounds(&mut state, 0, ROUNDS);
     state
-}
-
-pub fn encode_committed_states(out: &mut [u8], mut state: State) {
-    for k in 0..NUM_COMMITTED_STATES {
-        keccak_p800_rounds(&mut state, SEGMENT_START[k], SEGMENT_START[k + 1] - SEGMENT_START[k]);
-        out[k * STATE_BYTES..(k + 1) * STATE_BYTES].copy_from_slice(&state);
-    }
 }
 
 // Circuit.
@@ -347,43 +348,27 @@ fn load_state<Q: Qs>(q: &Q, bit_off: usize) -> Vec<Q::Bit<1>> {
     (0..STATE_BITS).map(|i| q.witness_bit(bit_off + i)).collect()
 }
 
-fn meet<Q: Qs, const F: usize>(q: &mut Q, fwd: &[Q::Bit<F>], bwd: &[Q::Bit<27>]) {
+fn meet<Q: Qs, const F: usize, const B: usize>(q: &mut Q, fwd: &[Q::Bit<F>], bwd: &[Q::Bit<B>]) {
     let lin = theta_rho_pi(fwd, |x, y| q.bit_add::<F>(x, y));
     for (l, b) in lin.iter().zip(bwd) {
-        let s = q.bit_add::<27>(&q.bit_lift::<F, 27>(l), b);
-        let v = q.bit_to_val::<27>(&s);
-        q.add_constraint::<27>(&v);
+        let s = q.bit_add::<B>(&q.bit_lift::<F, B>(l), b);
+        let v = q.bit_to_val::<B>(&s);
+        q.add_constraint::<B>(&v);
     }
+}
+
+/// Two backward rounds ending before `end`, without the first round's linear layer.
+fn backward2<Q: Qs>(q: &Q, next: &[Q::Bit<1>], end: usize) -> Vec<Q::Bit<9>> {
+    let b1 = iota_chi_inverse::<Q, 1, 2, 3>(q, next, end - 1);
+    let b1 = theta_rho_pi_inverse(&b1, |x, y| q.bit_add::<3>(x, y));
+    iota_chi_inverse::<Q, 3, 6, 9>(q, &b1, end - 2)
 }
 
 /// Three backward rounds ending before `end`, without the earliest round's linear layer.
 fn backward3<Q: Qs>(q: &Q, next: &[Q::Bit<1>], end: usize) -> Vec<Q::Bit<27>> {
-    let b1 = iota_chi_inverse::<Q, 1, 2, 3>(q, next, end - 1);
-    let b1 = theta_rho_pi_inverse(&b1, |x, y| q.bit_add::<3>(x, y));
-    let b2 = iota_chi_inverse::<Q, 3, 6, 9>(q, &b1, end - 2);
+    let b2 = backward2(q, next, end);
     let b2 = theta_rho_pi_inverse(&b2, |x, y| q.bit_add::<9>(x, y));
     iota_chi_inverse::<Q, 9, 18, 27>(q, &b2, end - 3)
-}
-
-/// Evaluate Keccak-p[800, 12] on committed `state`, with the committed intermediate state `s7` at
-/// witness byte `wit_off`. Returns the first `n_out` output bits.
-pub fn qs_keccak<Q: Qs>(q: &mut Q, state: &[Q::Bit<1>], wit_off: usize, n_out: usize) -> Vec<Q::Bit<OUTPUT_DEGREE>> {
-    // Segment 0: 4 forward (degree 16), 3 backward (degree 27).
-    let s7 = load_state(q, 8 * wit_off);
-    {
-        let f1 = round::<Q, 1, 2>(q, state, 0, STATE_BITS);
-        let f2 = round::<Q, 2, 4>(q, &f1, 1, STATE_BITS);
-        let f3 = round::<Q, 4, 8>(q, &f2, 2, STATE_BITS);
-        let f4 = round::<Q, 8, 16>(q, &f3, 3, STATE_BITS);
-        let bwd = backward3(q, &s7, SEGMENT_START[1]);
-        meet::<Q, 16>(q, &f4, &bwd);
-    }
-    // Segment 1: 5 forward (degree 32, final round only for the first n_out bits).
-    let f1 = round::<Q, 1, 2>(q, &s7, 7, STATE_BITS);
-    let f2 = round::<Q, 2, 4>(q, &f1, 8, STATE_BITS);
-    let f3 = round::<Q, 4, 8>(q, &f2, 9, STATE_BITS);
-    let f4 = round::<Q, 8, 16>(q, &f3, 10, STATE_BITS);
-    round::<Q, 16, 32>(q, &f4, 11, n_out)
 }
 
 /// Byte k of a committed state, embedded in GF(2^128).
@@ -425,17 +410,22 @@ mod tests {
     }
 
     fn check_circuit(input: State, want: State) {
+        check_variant::<Fast, 8>(input, want);
+        check_variant::<Small, 32>(input, want);
+    }
+
+    fn check_variant<P: Params<D>, const D: usize>(input: State, want: State) {
         // First half of the input is private, second half public.
-        let mut witness = vec![0u8; 50 + COMMITTED_STATES_BYTES];
+        let mut witness = vec![0u8; 50 + P::COMMITTED_STATES_BYTES];
         witness[..50].copy_from_slice(&input[..50]);
-        encode_committed_states(&mut witness[50..], input);
+        P::encode_committed_states(&mut witness[50..], input);
         let map = input_map(&[(0, 0, 50)]);
         let macs = vec![Block::ZERO; 8 * witness.len()];
         // Exercise the production output lengths as well as the full permutation.
         for n_out in [192, 256, 360, STATE_BITS] {
-            let mut q = Prover::new(&witness, &macs, &[0; 56], OUTPUT_DEGREE);
+            let mut q = Prover::new(&witness, &macs, &[0; 56], P::QS_DEGREE);
             let st = qs_input(&q, &input, &map);
-            let out = qs_keccak(&mut q, &st, 50, n_out);
+            let out = P::qs_keccak(&mut q, &st, 50, n_out);
             assert_eq!(out.len(), n_out);
             for (i, bit) in out.iter().enumerate() {
                 assert_eq!(!bit.v.is_zero(), (want[i / 8] >> (i % 8)) & 1 == 1, "n_out={n_out}, bit {i}");
@@ -457,26 +447,34 @@ mod tests {
     }
 
     #[test]
-    fn circuit_binds_s7_to_input() {
+    fn circuit_binds_committed_states_to_input() {
+        check_binding::<Fast, 8>();
+        check_binding::<Small, 32>();
+    }
+
+    fn check_binding<P: Params<D>, const D: usize>() {
         let input = [0xa5; STATE_BYTES];
-        let mut s7 = [0; COMMITTED_STATES_BYTES];
-        encode_committed_states(&mut s7, input);
+        let mut states = vec![0; P::COMMITTED_STATES_BYTES];
+        P::encode_committed_states(&mut states, input);
         // With delta = 1 and zero MACs, verifier keys are the witness bits themselves.
         // Zero masks and proof leave just the hash of the meet constraints, even in release.
         let chal = Shake128::new().finalize::<56>();
         let check = |state: &[u8]| {
             let keys: Vec<_> =
-                (0..STATE_BITS).map(|i| Block::from_u64(((state[i / 8] >> (i % 8)) & 1) as u64, 0)).collect();
-            let mut q = Verifier::new(&keys, Block::from_u64(1, 0), &chal, OUTPUT_DEGREE);
+                (0..8 * state.len()).map(|i| Block::from_u64(((state[i / 8] >> (i % 8)) & 1) as u64, 0)).collect();
+            let mut q = Verifier::new(&keys, Block::from_u64(1, 0), &chal, P::QS_DEGREE);
             let st = qs_input(&q, &input, &input_map(&[]));
-            let _ = qs_keccak(&mut q, &st, 0, 192);
-            q.verify(&[Block::ZERO; OUTPUT_DEGREE - 1], &[0; 16 * (OUTPUT_DEGREE - 1)])
+            let _ = P::qs_keccak(&mut q, &st, 0, 192);
+            q.verify(&vec![Block::ZERO; P::QS_DEGREE - 1], &vec![0; 16 * (P::QS_DEGREE - 1)])
         };
-        assert_eq!(check(&s7), [0; 16]);
-        for i in [0, STATE_BITS / 2, STATE_BITS - 1] {
-            let mut changed = s7;
-            changed[i / 8] ^= 1 << (i % 8);
-            assert_ne!(check(&changed), [0; 16], "s7 bit {i}");
+        assert_eq!(check(&states), [0; 16]);
+        for offset in (0..states.len() * 8).step_by(STATE_BITS) {
+            for bit in [0, STATE_BITS / 2, STATE_BITS - 1] {
+                let i = offset + bit;
+                let mut changed = states.clone();
+                changed[i / 8] ^= 1 << (i % 8);
+                assert_ne!(check(&changed), [0; 16], "committed bit {i}");
+            }
         }
     }
 }

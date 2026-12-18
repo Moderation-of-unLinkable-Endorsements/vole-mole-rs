@@ -18,7 +18,6 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::*;
-use crate::circuit::keccak800::{NUM_COMMITTED_STATES, SEGMENT_START};
 use crate::kat::*;
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen_test::wasm_bindgen_test as test;
@@ -154,7 +153,6 @@ fn generate_kat() -> Value {
             and each spend after the first spends the updated credential of the previous one.",
         "version": VERSION,
         "voleith_params": params_name::<VoleithParams>(),
-        "committed_states": &SEGMENT_START[1..=NUM_COMMITTED_STATES],
         "issue_witness_bytes": issue::ISSUE_WITNESS_BYTES,
         "issue_proof_bytes": issue::ISSUE_PROOF_BYTES,
         "spend_witness_bytes": spend::SPEND_WITNESS_BYTES,
