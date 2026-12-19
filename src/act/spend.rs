@@ -222,7 +222,16 @@ pub(super) fn encode_spend_witness(st: &SpendState, d: Balance, ctx_cred: &Conte
 pub(super) const SPEND_PROOF_BYTES: usize = voleith::proof_bytes::<SpendRelation>(SPEND_WITNESS_BYTES);
 pub const SPEND_REQUEST_BYTES: usize = NF_BYTES + BALANCE_BYTES + COMMITMENT_BYTES + SPEND_PROOF_BYTES;
 pub const SPEND_RESPONSE_BYTES: usize = BALANCE_BYTES + N;
-const _: () = assert!(SPEND_PROOF_BYTES == if KeccakParams::QS_DEGREE == 9 { 17608 } else { 13773 });
+const _: () = assert!(
+    SPEND_PROOF_BYTES
+        == match (VoleithParams::TAU, KeccakParams::QS_DEGREE) {
+            (17, 9) => 17608,
+            (17, 32) => 13773,
+            (11, 9) => 12200,
+            (11, 32) => 10165,
+            _ => unreachable!(),
+        }
+);
 
 const REQ_OFF_D: usize = NF_BYTES;
 const REQ_OFF_C_NEXT: usize = REQ_OFF_D + BALANCE_BYTES;

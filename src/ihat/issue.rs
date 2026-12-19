@@ -61,7 +61,16 @@ pub(super) fn encode_issue_witness(ctx_iss: &Context, r: &Opening) -> Vec<u8> {
 
 pub(super) const ISSUE_PROOF_BYTES: usize = voleith::proof_bytes::<IssueRelation>(ISSUE_WITNESS_BYTES);
 pub const ISSUE_REQUEST_BYTES: usize = M + ISSUE_PROOF_BYTES;
-const _: () = assert!(ISSUE_PROOF_BYTES == if KeccakParams::QS_DEGREE == 9 { 6728 } else { 6293 });
+const _: () = assert!(
+    ISSUE_PROOF_BYTES
+        == match (VoleithParams::TAU, KeccakParams::QS_DEGREE) {
+            (17, 9) => 6728,
+            (17, 32) => 6293,
+            (11, 9) => 5160,
+            (11, 32) => 5325,
+            _ => unreachable!(),
+        }
+);
 
 /// Generate an IHAT issuance request for the given Anchor and issuance context.
 pub fn issue_request(

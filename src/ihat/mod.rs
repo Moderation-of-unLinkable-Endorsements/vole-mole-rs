@@ -110,14 +110,14 @@ use crate::voleith::block::Block;
 use crate::voleith::hash::Shake128;
 use crate::voleith::params::QS_CHALLENGE_BYTES;
 use crate::voleith::qs::Qs;
-use crate::voleith::{self, PROVE_SEED_BYTES, ProveSeed, Relation};
+use crate::voleith::{self, PROVE_SEED_BYTES, ParamSet, ProveSeed, Relation};
 use crate::{read_array, write_slice};
 use rand_core::CryptoRng;
 use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
 
 /// The proof parameters. Changing either changes the proof sizes and the wire
 /// format, and so requires a new [`VERSION`].
-type VoleithParams = voleith::Em128f;
+type VoleithParams = voleith::Em128s;
 type KeccakParams = keccak800::Small;
 
 const OUTPUT_DEGREE: usize = KeccakParams::OUTPUT_DEGREE;

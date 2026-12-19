@@ -160,7 +160,16 @@ pub const fn redeem_request_bytes(num_anchors: usize) -> usize {
     NF_BYTES + redeem_proof_bytes(num_anchors)
 }
 
-const _: () = assert!(redeem_proof_bytes(64) == if KeccakParams::QS_DEGREE == 9 { 12338 } else { 10203 });
+const _: () = assert!(
+    redeem_proof_bytes(64)
+        == match (VoleithParams::TAU, KeccakParams::QS_DEGREE) {
+            (17, 9) => 12338,
+            (17, 32) => 10203,
+            (11, 9) => 8790,
+            (11, 32) => 7855,
+            _ => unreachable!(),
+        }
+);
 
 impl Endorsement {
     /// Generate a redemption request for `config` and `show_index`. `challenge_digest` binds the
