@@ -679,6 +679,75 @@ impl Qs for EvalQs {
 }
 
 #[test]
+fn sparse_carry_balance_soundness() {
+    let cases: &[(u64, u64, u64, u64)] = &[
+        // Valid across every 16-bit chunk boundary and 65-bit overflow.
+        (0, 0, 0, 0),
+        (0xffff, 1, 0x1_0000, 0),
+        (0xffff_ffff, 1, 0x1_0000_0000, 0),
+        (0xffff_ffff_ffff, 1, 0x1_0000_0000_0000, 0),
+        (u64::MAX, 1, u64::MAX, 1),
+        (u64::MAX, u64::MAX, u64::MAX, u64::MAX),
+        (0x1234_ffff_0000_ffff, 0x0000_0001_ffff_0001, 0x1234_ffff_ffff_fffe, 0x0000_0001_0000_0002),
+        // Invalid: off-by-one at each chunk boundary and 64-bit wraparound.
+        (0xffff, 1, 0, 0),
+        (0xffff_ffff, 1, 0, 0),
+        (0xffff_ffff_ffff, 1, 0, 0),
+        (u64::MAX, 1, 0, 0),
+        (0, 0, u64::MAX, 1),
+        (10, 5, 16, 0),
+        (0x1_0000, 0, 0xffff, 0),
+    ];
+    for &(t, x, t_next, d) in cases {
+        let valid = (t as u128) + (x as u128) == (t_next as u128) + (d as u128);
+        let honest = spend::encode_carries(t, x, t_next, d, false);
+        let st = spend::SpendState {
+            nf: [0; NF_BYTES],
+            t,
+            r: [0; R_BYTES],
+            x,
+            is_init: false,
+            s: [0; N],
+            nf_next: [0; NF_BYTES],
+            t_next,
+            r_next: [0; R_BYTES],
+        };
+        let base_w = spend::encode_spend_witness(&st, d, &[0; CTX_BYTES]);
+        // Exhaustively check all 256 byte values: bits 0..6 are checkpoint carries, bit 6 is the
+        // secret is_init flag (unconstrained by add_balance_constraints alone), bit 7 is 0 padding.
+        for byte in 0u8..=255 {
+            let mut w = base_w.clone();
+            w[spend::SPEND_WIT_OFF_CARRIES] = byte;
+            let mut q = EvalQs::from_bytes(&w);
+            spend::add_balance_constraints(&mut q, d);
+            let want_ok = valid && (byte & !(1 << spend::SPEND_BIT_IS_INIT)) == honest;
+            assert_eq!(q.unsatisfied == 0, want_ok, "t={t:#x} x={x:#x} t_next={t_next:#x} d={d:#x} byte={byte:#04x}");
+        }
+    }
+
+    // Non-binary field elements in carry, is_init, or padding witness bits are rejected.
+    let st = spend::SpendState {
+        nf: [0; NF_BYTES],
+        t: 0xffff,
+        r: [0; R_BYTES],
+        x: 1,
+        is_init: false,
+        s: [0; N],
+        nf_next: [0; NF_BYTES],
+        t_next: 0x1_0000,
+        r_next: [0; R_BYTES],
+    };
+    let w = spend::encode_spend_witness(&st, 0, &[0; CTX_BYTES]);
+    for bit in 0..8 {
+        let mut q = EvalQs::from_bytes(&w);
+        q.bits[8 * spend::SPEND_WIT_OFF_CARRIES + bit] = Block::from_u128_const(2);
+        add_bit_constraints(&mut q, 8 * spend::SPEND_WITNESS_BYTES);
+        spend::add_balance_constraints(&mut q, 0);
+        assert!(q.unsatisfied > 0, "non-binary carry/flag/padding bit {bit} must fail");
+    }
+}
+
+#[test]
 fn proof_free_issue_soundness() {
     let sk = IssueKey::new(&[0x51; ISSUE_KEY_BYTES]);
     let vk = sk.verify_key();
@@ -734,13 +803,13 @@ fn proof_free_issue_soundness() {
     assert_eq!(q.unsatisfied, 0);
 
     let mut w_bad_pad = w_ok.clone();
-    w_bad_pad[spend::SPEND_WIT_OFF_INIT] ^= 1 << 7;
+    w_bad_pad[spend::SPEND_WIT_OFF_CARRIES] ^= 1 << 7;
     let mut q = EvalQs::from_bytes(&w_bad_pad);
     rel_ok.constraints(&mut q, &chal2);
     assert!(q.unsatisfied > 0, "padding bit 7 must be constrained to 0");
 
     let mut q = EvalQs::from_bytes(&w_ok);
-    q.bits[8 * spend::SPEND_WIT_OFF_INIT] = Block::from_u128_const(2);
+    q.bits[8 * spend::SPEND_WIT_OFF_CARRIES + spend::SPEND_BIT_IS_INIT] = Block::from_u128_const(2);
     rel_ok.constraints(&mut q, &chal2);
     assert!(q.unsatisfied > 0, "non-binary b_init must fail");
 }

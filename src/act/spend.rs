@@ -27,10 +27,14 @@ const SPEND_WIT_OFF_NF_NEXT: usize = SPEND_WIT_OFF_C + COMMITMENT_BYTES;
 const SPEND_WIT_OFF_T_NEXT: usize = SPEND_WIT_OFF_NF_NEXT + NF_BYTES;
 const SPEND_WIT_OFF_R_NEXT: usize = SPEND_WIT_OFF_T_NEXT + BALANCE_BYTES;
 const SPEND_WIT_OFF_S: usize = SPEND_WIT_OFF_R_NEXT + R_BYTES;
-const SPEND_WIT_OFF_K1: usize = SPEND_WIT_OFF_S + N;
-const SPEND_WIT_OFF_K2: usize = SPEND_WIT_OFF_K1 + BALANCE_BYTES;
-pub(super) const SPEND_WIT_OFF_INIT: usize = SPEND_WIT_OFF_K2 + BALANCE_BYTES;
-const SPEND_WIT_OFF_COM_STATES: usize = SPEND_WIT_OFF_INIT + 1;
+/// Packed 1-byte checkpoint carries and issuance flag field:
+/// - bits 0..3: checkpoint carries `k1_16, k1_32, k1_48` of `t + x`
+/// - bits 3..6: checkpoint carries `k2_16, k2_32, k2_48` of `t_next + d`
+/// - bit 6: secret `is_init` flag (`1` for freshly issued credentials, `0` for change credentials)
+/// - bit 7: unused padding, constrained to 0
+pub(super) const SPEND_WIT_OFF_CARRIES: usize = SPEND_WIT_OFF_S + N;
+pub(super) const SPEND_BIT_IS_INIT: usize = 6;
+const SPEND_WIT_OFF_COM_STATES: usize = SPEND_WIT_OFF_CARRIES + 1;
 const SPEND_WIT_OFF_TAG_STATES: usize = SPEND_WIT_OFF_COM_STATES + COMMITTED_STATES_BYTES;
 const SPEND_WIT_OFF_COM_NEXT_STATES: usize = SPEND_WIT_OFF_TAG_STATES + COMMITTED_STATES_BYTES;
 pub(super) const SPEND_WITNESS_BYTES: usize = SPEND_WIT_OFF_COM_NEXT_STATES + COMMITTED_STATES_BYTES;
@@ -56,30 +60,82 @@ fn carries(a: u64, b: u64) -> u64 {
     out
 }
 
-/// Ripple-carry adder over committed bits, with carries from the witness. Returns 65 sum bits.
-fn add_balances<Q: Qs>(
+/// Pack the 16-bit checkpoint carries of `t + x` and `t_next + d` (bits 0..6) and the secret
+/// `is_init` flag (bit 6) into one byte, leaving bit 7 as zero padding.
+pub(super) fn encode_carries(t: Balance, x: Balance, t_next: Balance, d: Balance, is_init: bool) -> u8 {
+    let k1 = carries(t, x);
+    let k2 = carries(t_next, d);
+    let c1 = (((k1 >> 15) & 1) | (((k1 >> 31) & 1) << 1) | (((k1 >> 47) & 1) << 2)) as u8;
+    let c2 = (((k2 >> 15) & 1) | (((k2 >> 31) & 1) << 1) | (((k2 >> 47) & 1) << 2)) as u8;
+    c1 | (c2 << 3) | (u8::from(is_init) << SPEND_BIT_IS_INIT)
+}
+
+/// One bit of the sparse-carry check `t + x == t_next + d`: constrains sum bit `bit` to match and
+/// returns the next carry pair `(k1, k2)` at degree `E = D + 1`.
+fn carry_step<Q: Qs, const D: usize, const E: usize>(
     q: &mut Q,
-    a: impl Fn(&Q, usize) -> Q::Bit<1>,
-    b: impl Fn(&Q, usize) -> Q::Bit<1>,
-    wit_off_carries: usize,
-) -> Vec<Q::Bit<1>> {
-    let mut sum = Vec::with_capacity(BALANCE_BITS + 1);
-    let mut k = q.bit_const::<1>(false);
-    for i in 0..BALANCE_BITS {
-        let (ai, bi) = (a(q, i), b(q, i));
-        sum.push(q.bit_add(&q.bit_add(&ai, &bi), &k));
-        let next = q.witness_bit(8 * wit_off_carries + i);
-        let ab = q.bit_mul::<1, 1, 2>(&ai, &bi);
-        let ak = q.bit_mul::<1, 1, 2>(&ai, &k);
-        let bk = q.bit_mul::<1, 1, 2>(&bi, &k);
-        let maj = q.bit_add(&q.bit_add(&ab, &ak), &bk);
-        let x = q.bit_add(&maj, &q.bit_lift::<1, 2>(&next));
-        let v = q.bit_to_val(&x);
-        q.add_constraint::<2>(&v);
-        k = next;
+    bit: usize,
+    d_pub: Balance,
+    (k1, k2): (Q::Bit<D>, Q::Bit<D>),
+) -> (Q::Bit<E>, Q::Bit<E>) {
+    let t = q.witness_bit(8 * SPEND_WIT_OFF_T + bit);
+    let x = q.witness_bit(8 * SPEND_WIT_OFF_X + bit);
+    let tn = q.witness_bit(8 * SPEND_WIT_OFF_T_NEXT + bit);
+    let db = q.bit_const::<1>((d_pub >> bit) & 1 == 1);
+
+    let p1 = q.bit_add(&t, &x);
+    let p2 = q.bit_add(&tn, &db);
+    let sum_diff = q.bit_add(&q.bit_lift::<1, D>(&q.bit_add(&p1, &p2)), &q.bit_add(&k1, &k2));
+    q.add_constraint::<D>(&q.bit_to_val(&sum_diff));
+
+    // maj(a, b, k) = (a & b) ^ ((a ^ b) & k)
+    let g1 = q.bit_mul::<1, 1, 2>(&t, &x);
+    let next1 = q.bit_add(&q.bit_lift::<2, E>(&g1), &q.bit_mul::<1, D, E>(&p1, &k1));
+    let g2 = q.bit_mul::<1, 1, 2>(&tn, &db);
+    let next2 = q.bit_add(&q.bit_lift::<2, E>(&g2), &q.bit_mul::<1, D, E>(&p2, &k2));
+    (next1, next2)
+}
+
+/// Constrain the 65-bit equality `t + x == t_next + d` in four 16-bit chunks (max degree 17),
+/// using 6 committed checkpoint carry bits in bits `0..6` of `SPEND_WIT_OFF_CARRIES`, with unused
+/// bit 7 constrained to zero (bit 6 holds the secret `is_init` flag).
+pub(super) fn add_balance_constraints<Q: Qs>(q: &mut Q, d: Balance) {
+    let off = 8 * SPEND_WIT_OFF_CARRIES;
+    let pad = q.witness_bit(off + 7);
+    q.add_constraint::<1>(&q.bit_to_val(&pad));
+    for chunk in 0..4 {
+        let base = 16 * chunk;
+        let k = if chunk == 0 {
+            (q.bit_const::<1>(false), q.bit_const::<1>(false))
+        } else {
+            (q.witness_bit(off + chunk - 1), q.witness_bit(off + 2 + chunk))
+        };
+        let k = carry_step::<Q, 1, 2>(q, base, d, k);
+        let k = carry_step::<Q, 2, 3>(q, base + 1, d, k);
+        let k = carry_step::<Q, 3, 4>(q, base + 2, d, k);
+        let k = carry_step::<Q, 4, 5>(q, base + 3, d, k);
+        let k = carry_step::<Q, 5, 6>(q, base + 4, d, k);
+        let k = carry_step::<Q, 6, 7>(q, base + 5, d, k);
+        let k = carry_step::<Q, 7, 8>(q, base + 6, d, k);
+        let k = carry_step::<Q, 8, 9>(q, base + 7, d, k);
+        let k = carry_step::<Q, 9, 10>(q, base + 8, d, k);
+        let k = carry_step::<Q, 10, 11>(q, base + 9, d, k);
+        let k = carry_step::<Q, 11, 12>(q, base + 10, d, k);
+        let k = carry_step::<Q, 12, 13>(q, base + 11, d, k);
+        let k = carry_step::<Q, 13, 14>(q, base + 12, d, k);
+        let k = carry_step::<Q, 14, 15>(q, base + 13, d, k);
+        let k = carry_step::<Q, 15, 16>(q, base + 14, d, k);
+        let (k1, k2) = carry_step::<Q, 16, 17>(q, base + 15, d, k);
+        if chunk < 3 {
+            let c1 = q.witness_bit(off + chunk);
+            let c2 = q.witness_bit(off + 3 + chunk);
+            q.add_constraint::<17>(&q.bit_to_val(&q.bit_add(&k1, &q.bit_lift::<1, 17>(&c1))));
+            q.add_constraint::<17>(&q.bit_to_val(&q.bit_add(&k2, &q.bit_lift::<1, 17>(&c2))));
+        } else {
+            // 65th bit (carry-out of bit 63) must match.
+            q.add_constraint::<17>(&q.bit_to_val(&q.bit_add(&k1, &k2)));
+        }
     }
-    sum.push(k);
-    sum
 }
 
 pub(super) struct SpendRelation<'a> {
@@ -94,7 +150,7 @@ pub(super) struct SpendRelation<'a> {
 impl Relation for SpendRelation<'_> {
     type Params = VoleithParams;
     const DST: Dst = SPEND_PROOF_DST;
-    const QS_DEGREE: usize = KeccakParams::QS_DEGREE;
+    const QS_DEGREE: usize = if KeccakParams::QS_DEGREE > 17 { KeccakParams::QS_DEGREE } else { 17 };
     // The first 16 witness bytes are a prefix of the uniform, secret opening `r`, so they
     // are safe to reuse for CRT masking.
     const REUSE_CRT_WITNESS: bool = true;
@@ -115,29 +171,13 @@ impl Relation for SpendRelation<'_> {
     fn constraints<Q: Qs>(&self, q: &mut Q, chal2: &[u8; QS_CHALLENGE_BYTES]) {
         add_bit_constraints(q, 8 * SPEND_WITNESS_BYTES);
 
-        let wit = |off: usize| move |q: &Q, i: usize| q.witness_bit(8 * off + i);
-        let sum1 = add_balances(q, wit(SPEND_WIT_OFF_T), wit(SPEND_WIT_OFF_X), SPEND_WIT_OFF_K1);
-        let d = self.d;
-        let sum2 = add_balances(
-            q,
-            wit(SPEND_WIT_OFF_T_NEXT),
-            move |q: &Q, i| q.bit_const::<1>((d >> i) & 1 == 1),
-            SPEND_WIT_OFF_K2,
-        );
-        for (a, b) in sum1.iter().zip(&sum2) {
-            let v = q.bit_to_val(&q.bit_add(a, b));
-            q.add_constraint::<1>(&v);
-        }
-
-        for bit in 1..8 {
-            let pad = q.witness_bit(8 * SPEND_WIT_OFF_INIT + bit);
-            q.add_constraint::<1>(&q.bit_to_val(&pad));
-        }
+        // Balance conservation: t + x == t_next + d (65-bit exact equality, max degree 17).
+        add_balance_constraints(q, self.d);
 
         // Lazy t = 0 check for proof-free issuance: freshly issued credentials (is_init = 1) must
         // have committed balance t = 0. Keeping b_init secret preserves unlinkability between first
         // spends and change spends.
-        let b_init = q.witness_bit(8 * SPEND_WIT_OFF_INIT);
+        let b_init = q.witness_bit(8 * SPEND_WIT_OFF_CARRIES + SPEND_BIT_IS_INIT);
         for j in 0..BALANCE_BITS {
             let tj = q.witness_bit(8 * SPEND_WIT_OFF_T + j);
             let p = q.bit_mul::<1, 1, 2>(&b_init, &tj);
@@ -204,9 +244,7 @@ pub(super) fn encode_spend_witness(st: &SpendState, d: Balance, ctx_cred: &Conte
     put(SPEND_WIT_OFF_T_NEXT, &st.t_next.to_le_bytes());
     put(SPEND_WIT_OFF_R_NEXT, &st.r_next);
     put(SPEND_WIT_OFF_S, &st.s);
-    put(SPEND_WIT_OFF_INIT, &[u8::from(st.is_init)]);
-    put(SPEND_WIT_OFF_K1, &carries(st.t, st.x).to_le_bytes());
-    put(SPEND_WIT_OFF_K2, &carries(st.t_next, d).to_le_bytes());
+    put(SPEND_WIT_OFF_CARRIES, &[encode_carries(st.t, st.x, st.t_next, d, st.is_init)]);
     KeccakParams::encode_committed_states(&mut w[SPEND_WIT_OFF_COM_STATES..], com_in);
     KeccakParams::encode_committed_states(
         &mut w[SPEND_WIT_OFF_TAG_STATES..],
@@ -222,7 +260,7 @@ pub(super) fn encode_spend_witness(st: &SpendState, d: Balance, ctx_cred: &Conte
 pub(super) const SPEND_PROOF_BYTES: usize = voleith::proof_bytes::<SpendRelation>(SPEND_WITNESS_BYTES);
 pub const SPEND_REQUEST_BYTES: usize = NF_BYTES + BALANCE_BYTES + COMMITMENT_BYTES + SPEND_PROOF_BYTES;
 pub const SPEND_RESPONSE_BYTES: usize = BALANCE_BYTES + N;
-const _: () = assert!(SPEND_PROOF_BYTES == if KeccakParams::QS_DEGREE == 9 { 17608 } else { 13773 });
+const _: () = assert!(SPEND_PROOF_BYTES == if KeccakParams::QS_DEGREE == 9 { 17776 } else { 13501 });
 
 const REQ_OFF_D: usize = NF_BYTES;
 const REQ_OFF_C_NEXT: usize = REQ_OFF_D + BALANCE_BYTES;
