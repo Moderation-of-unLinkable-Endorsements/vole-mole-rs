@@ -137,11 +137,11 @@ pub const ISSUE_RESPONSE_BYTES: usize = BALANCE_BYTES + N;
 pub type IssueResponse = [u8; ISSUE_RESPONSE_BYTES];
 pub type SpendResponse = [u8; SPEND_RESPONSE_BYTES];
 /// Length of a serialized [`Credential`].
-pub const CREDENTIAL_BYTES: usize = NF_BYTES + BALANCE_BYTES + R_BYTES + BALANCE_BYTES + 1 + N;
+pub const CREDENTIAL_BYTES: usize = BALANCE_BYTES + R_BYTES + BALANCE_BYTES + 1 + N;
 /// Length of a serialized [`PendingCredential`].
-pub const PENDING_CREDENTIAL_BYTES: usize = NF_BYTES + R_BYTES;
+pub const PENDING_CREDENTIAL_BYTES: usize = R_BYTES;
 /// Length of a serialized [`PendingSpend`].
-pub const PENDING_SPEND_BYTES: usize = NF_BYTES + BALANCE_BYTES + R_BYTES;
+pub const PENDING_SPEND_BYTES: usize = BALANCE_BYTES + R_BYTES;
 type Opening = [u8; R_BYTES];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,8 +174,7 @@ impl std::error::Error for Error {}
 
 // Commitment and tag.
 
-const COM_OFF_NF: usize = 0;
-const COM_OFF_T: usize = COM_OFF_NF + NF_BYTES;
+const COM_OFF_T: usize = 0;
 const COM_OFF_R: usize = COM_OFF_T + BALANCE_BYTES;
 const COM_END: usize = COM_OFF_R + R_BYTES;
 const TAG_OFF_C: usize = 0;
@@ -187,14 +186,13 @@ const TAG_END: usize = TAG_OFF_INIT + 1;
 /// The initial state of [`commit`], with `t` encoded in little-endian:
 ///
 /// ```text
-/// 0        24    32      56                           96      100
-/// +--------+-----+-------+----------------------------+-------+
-/// | nf     | t   | r     | zeros                      | DST   |
-/// +--------+-----+-------+----------------------------+-------+
+/// 0     8        32                                            96      100
+/// +-----+--------+---------------------------------------------+-------+
+/// | t   | r      | zeros                                       | DST   |
+/// +-----+--------+---------------------------------------------+-------+
 /// ```
-fn com_state(nf: &Nullifier, t: Balance, r: &Opening) -> State {
+fn com_state(t: Balance, r: &Opening) -> State {
     let mut s = init_state::<COM_END>(&COM_DST);
-    s[COM_OFF_NF..][..NF_BYTES].copy_from_slice(nf);
     s[COM_OFF_T..][..BALANCE_BYTES].copy_from_slice(&t.to_le_bytes());
     s[COM_OFF_R..][..R_BYTES].copy_from_slice(r);
     s
@@ -218,10 +216,18 @@ fn tag_state(c: &Commitment, x: Balance, ctx_cred: &Context, is_init: bool) -> S
     s
 }
 
-/// The commitment to a credential's state: a prefix of Keccak-p[800, 12], the permutation of
+/// The commitment and nullifier of a credential's state: bytes `0..32` (commitment `c`) and
+/// `32..56` (nullifier `nf`) of Keccak-p[800, 12], the permutation of
 /// [MiniSHAKE](https://eprint.iacr.org/2026/2363), applied to the encoded state.
-fn commit(nf: &Nullifier, t: Balance, r: &Opening) -> Commitment {
-    keccak800::keccak_p800(com_state(nf, t, r))[..COMMITMENT_BYTES].try_into().unwrap()
+///
+/// Squeezing 56 bytes (448 bits) stays within MiniSHAKE's 68-byte single-block rate, leaving
+/// 44 bytes (352 bits) of hidden output capacity alongside the 24-byte secret opening `r`.
+fn commit(t: Balance, r: &Opening) -> (Commitment, Nullifier) {
+    let out = keccak800::keccak_p800(com_state(t, r));
+    (
+        out[..COMMITMENT_BYTES].try_into().unwrap(),
+        out[COMMITMENT_BYTES..COMMITMENT_BYTES + NF_BYTES].try_into().unwrap(),
+    )
 }
 
 /// The UOV target signed for a commitment, refund/initial balance, credential context, and
@@ -236,27 +242,25 @@ fn tag(c: &Commitment, x: Balance, ctx_cred: &Context, is_init: bool) -> uov::Ta
 
 // Credentials.
 
-/// Expand an issuance seed into (nf, r).
-fn expand_issue_seed(seed: &Seed) -> (Nullifier, Opening) {
+/// Expand an issuance seed into `r`.
+fn expand_issue_seed(seed: &Seed) -> Opening {
     let mut h = Hash::new(&ISSUE_SEED_DST);
     h.update(seed);
     let mut h = h.xof();
-    let (mut nf, mut r) = ([0u8; NF_BYTES], [0u8; R_BYTES]);
-    h.squeeze(&mut nf);
+    let mut r = [0u8; R_BYTES];
     h.squeeze(&mut r);
-    (nf, r)
+    r
 }
 
-/// Expand a spend seed into (nf, r, rho).
-fn expand_spend_seed(seed: &Seed) -> (Nullifier, Opening, ProveSeed) {
+/// Expand a spend seed into `(r, rho)`.
+fn expand_spend_seed(seed: &Seed) -> (Opening, ProveSeed) {
     let mut h = Hash::new(&SPEND_SEED_DST);
     h.update(seed);
     let mut h = h.xof();
-    let (mut nf, mut r, mut rho) = ([0u8; NF_BYTES], [0u8; R_BYTES], [0u8; PROVE_SEED_BYTES]);
-    h.squeeze(&mut nf);
+    let (mut r, mut rho) = ([0u8; R_BYTES], [0u8; PROVE_SEED_BYTES]);
     h.squeeze(&mut r);
     h.squeeze(&mut rho);
-    (nf, r, rho)
+    (r, rho)
 }
 
 /// A VOLE-ACT credential with a spendable [`balance`](Credential::balance). A newly issued
@@ -266,7 +270,6 @@ fn expand_spend_seed(seed: &Seed) -> (Nullifier, Opening, ProveSeed) {
 /// Each credential can only be spent once: after sending a spend request, keep the credential only
 /// as long as needed to retry sending the same request (see [`Credential::spend_request`]).
 pub struct Credential {
-    nf: Nullifier,
     t: Balance,
     r: Opening,
     x: Balance,
@@ -285,7 +288,6 @@ impl core::fmt::Debug for Credential {
 /// Discard the pending credential once [`PendingCredential::finalize_issue`] succeeds. Finalizing
 /// it again would produce a duplicate copy of a one-shot [`Credential`].
 pub struct PendingCredential {
-    nf: Nullifier,
     r: Opening,
     c: Commitment,
     ctx_cred: Context,
@@ -302,7 +304,6 @@ impl core::fmt::Debug for PendingCredential {
 /// Discard the pending spend once [`PendingSpend::finalize_spend`] succeeds. Finalizing it again
 /// would produce a duplicate copy of a one-shot [`Credential`].
 pub struct PendingSpend {
-    nf: Nullifier,
     t: Balance,
     r: Opening,
     c: Commitment,
@@ -358,7 +359,6 @@ impl Credential {
     pub fn to_bytes(&self) -> [u8; CREDENTIAL_BYTES] {
         let mut out = [0u8; CREDENTIAL_BYTES];
         let mut dst = out.as_mut_slice();
-        write_slice(&mut dst, &self.nf);
         write_slice(&mut dst, &self.t.to_le_bytes());
         write_slice(&mut dst, &self.r);
         write_slice(&mut dst, &self.x.to_le_bytes());
@@ -380,7 +380,6 @@ impl Credential {
         if bytes.len() != CREDENTIAL_BYTES {
             return Err(Error::InvalidEncoding);
         }
-        let nf = read_array(&mut bytes);
         let t = u64::from_le_bytes(read_array(&mut bytes));
         let r = read_array(&mut bytes);
         let x = u64::from_le_bytes(read_array(&mut bytes));
@@ -395,7 +394,7 @@ impl Credential {
         }
         let s = read_array(&mut bytes);
         debug_assert!(bytes.is_empty());
-        Ok(Self { nf, t, r, x, is_init, s })
+        Ok(Self { t, r, x, is_init, s })
     }
 }
 
@@ -409,12 +408,7 @@ impl PendingCredential {
     /// deserialize and finalize the same bytes more than once, as that would produce duplicate
     /// copies of a one-shot [`Credential`].
     pub fn to_bytes(&self) -> [u8; PENDING_CREDENTIAL_BYTES] {
-        let mut out = [0u8; PENDING_CREDENTIAL_BYTES];
-        let mut dst = out.as_mut_slice();
-        write_slice(&mut dst, &self.nf);
-        write_slice(&mut dst, &self.r);
-        debug_assert!(dst.is_empty());
-        out
+        self.r
     }
 
     /// Deserialize a pending credential previously produced by [`PendingCredential::to_bytes`] for
@@ -426,11 +420,10 @@ impl PendingCredential {
         if bytes.len() != PENDING_CREDENTIAL_BYTES {
             return Err(Error::InvalidEncoding);
         }
-        let nf = read_array(&mut bytes);
         let r = read_array(&mut bytes);
         debug_assert!(bytes.is_empty());
-        let c = commit(&nf, 0, &r);
-        Ok(Self { nf, r, c, ctx_cred: *ctx_cred })
+        let (c, _) = commit(0, &r);
+        Ok(Self { r, c, ctx_cred: *ctx_cred })
     }
 }
 
@@ -447,7 +440,6 @@ impl PendingSpend {
     pub fn to_bytes(&self) -> [u8; PENDING_SPEND_BYTES] {
         let mut out = [0u8; PENDING_SPEND_BYTES];
         let mut dst = out.as_mut_slice();
-        write_slice(&mut dst, &self.nf);
         write_slice(&mut dst, &self.t.to_le_bytes());
         write_slice(&mut dst, &self.r);
         debug_assert!(dst.is_empty());
@@ -463,12 +455,11 @@ impl PendingSpend {
         if bytes.len() != PENDING_SPEND_BYTES {
             return Err(Error::InvalidEncoding);
         }
-        let nf = read_array(&mut bytes);
         let t = u64::from_le_bytes(read_array(&mut bytes));
         let r = read_array(&mut bytes);
         debug_assert!(bytes.is_empty());
-        let c = commit(&nf, t, &r);
-        Ok(Self { nf, t, r, c, ctx_cred: *ctx_cred })
+        let (c, _) = commit(t, &r);
+        Ok(Self { t, r, c, ctx_cred: *ctx_cred })
     }
 }
 
