@@ -67,19 +67,19 @@ pub(super) fn reduce45<B: Backend>(acc: Acc45<B>) -> Ch45<B> {
 
 /// acc += sum_t coeffs[t] * vec_t, where vec_t is the M-byte vector at `off + M * t` in `base`.
 #[inline(always)]
-pub(super) fn row_madd<B: Backend>(acc: &mut Acc45<B>, base: &[u8], off: usize, coeffs: &[u8]) {
+pub(super) fn row_madd<B: Backend>(acc: &mut Acc45<B>, base: &[u8], off: usize, coeffs: &[B::Sc]) {
     assert!(coeffs.len().checked_mul(M).and_then(|n| off.checked_add(n)).is_some_and(|end| end <= base.len()));
     let p = unsafe { base.as_ptr().add(off) };
     let pairs = coeffs.len() / 2;
     for t in 0..pairs {
         let x0 = unsafe { load45::<B>(p.add(M * 2 * t)) };
         let x1 = unsafe { load45::<B>(p.add(M * (2 * t + 1))) };
-        madd45x2::<B>(acc, &x0, B::sc(coeffs[2 * t]), &x1, B::sc(coeffs[2 * t + 1]));
+        madd45x2::<B>(acc, &x0, coeffs[2 * t], &x1, coeffs[2 * t + 1]);
     }
     if coeffs.len() % 2 == 1 {
         let t = coeffs.len() - 1;
         let x = unsafe { load45::<B>(p.add(M * t)) };
-        madd45::<B>(acc, &x, B::sc(coeffs[t]));
+        madd45::<B>(acc, &x, coeffs[t]);
     }
 }
 
@@ -156,11 +156,12 @@ pub(super) fn lincomb_long<B: Backend, const L: usize>(dst: &mut [u8; L], src: &
 
 /// sum_{i <= j < V} P1[i][j] v_i v_j
 pub(super) fn eval_p1<B: Backend>(p1: &[u8], v: &[u8]) -> Acc45<B> {
+    let vs: [B::Sc; V] = core::array::from_fn(|i| B::sc(v[i]));
     let mut y = acc45_zero::<B>();
     for i in 0..V {
         let mut inner = acc45_zero::<B>();
-        row_madd::<B>(&mut inner, p1, p1_off(i, i), &v[i..V]);
-        madd45::<B>(&mut y, &reduce45::<B>(inner), B::sc(v[i]));
+        row_madd::<B>(&mut inner, p1, p1_off(i, i), &vs[i..V]);
+        madd45::<B>(&mut y, &reduce45::<B>(inner), vs[i]);
     }
     y
 }
@@ -174,17 +175,18 @@ pub(super) fn store_target<B: Backend>(acc: Acc45<B>) -> Target {
 /// P(x) for the expanded public key `pk`, in constant time.
 pub(super) fn eval<B: Backend>(pk: &[u8], x: &Preimage) -> Target {
     assert_eq!(pk.len(), EXPANDED_PUBLIC_KEY_BYTES);
+    let xs: [B::Sc; N] = core::array::from_fn(|i| B::sc(x[i]));
     let mut y = acc45_zero::<B>();
     for i in 0..V {
         let mut inner = acc45_zero::<B>();
-        row_madd::<B>(&mut inner, pk, p1_off(i, i), &x[i..V]);
-        row_madd::<B>(&mut inner, pk, P1_BYTES + p2_off(i, 0), &x[V..N]);
-        madd45::<B>(&mut y, &reduce45::<B>(inner), B::sc(x[i]));
+        row_madd::<B>(&mut inner, pk, p1_off(i, i), &xs[i..V]);
+        row_madd::<B>(&mut inner, pk, P1_BYTES + p2_off(i, 0), &xs[V..N]);
+        madd45::<B>(&mut y, &reduce45::<B>(inner), xs[i]);
     }
     for a in 0..O {
         let mut inner = acc45_zero::<B>();
-        row_madd::<B>(&mut inner, pk, P1_BYTES + P2_BYTES + p3_off(a, a), &x[V + a..N]);
-        madd45::<B>(&mut y, &reduce45::<B>(inner), B::sc(x[V + a]));
+        row_madd::<B>(&mut inner, pk, P1_BYTES + P2_BYTES + p3_off(a, a), &xs[V + a..N]);
+        madd45::<B>(&mut y, &reduce45::<B>(inner), xs[V + a]);
     }
     store_target::<B>(y)
 }

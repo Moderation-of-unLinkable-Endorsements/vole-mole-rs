@@ -154,6 +154,45 @@ fn uov_gf_inv() {
 }
 
 #[test]
+fn uov_backend_mul_exhaustive() {
+    for c in 0..=255u8 {
+        let sc_nat = Native::sc(c);
+        let sc_soft = soft::Soft::sc(c);
+        let mut acc_nat = Native::acc_zero();
+        let mut acc_soft = soft::Soft::acc_zero();
+        for hi in 0..16u8 {
+            let chunk: [u8; 16] = core::array::from_fn(|lo| (hi << 4) | lo as u8);
+            let mut got = [0u8; 16];
+            let mut want = [0u8; 16];
+            let c2 = c.wrapping_add(hi.wrapping_mul(29));
+            let sc_nat2 = Native::sc(c2);
+            let sc_soft2 = soft::Soft::sc(c2);
+            unsafe {
+                let v_nat = Native::load(chunk.as_ptr());
+                let v_soft = soft::Soft::load(chunk.as_ptr());
+                Native::store(got.as_mut_ptr(), Native::mul(v_nat, sc_nat));
+                soft::Soft::store(want.as_mut_ptr(), soft::Soft::mul(v_soft, sc_soft));
+                Native::madd(&mut acc_nat, v_nat, sc_nat2);
+                soft::Soft::madd(&mut acc_soft, v_soft, sc_soft2);
+            }
+            assert_eq!(got, want, "vector mul mismatch for c={c:#04x}, hi={hi}");
+            for (lo, &g) in got.iter().enumerate() {
+                let a = (hi << 4) | lo as u8;
+                assert_eq!(g, gf_mul(a, c), "gf_mul mismatch for a={a:#04x}, c={c:#04x}");
+                assert_eq!(Native::mul_u8(a, c), g, "mul_u8 mismatch for a={a:#04x}, c={c:#04x}");
+            }
+        }
+        let mut got_acc = [0u8; 16];
+        let mut want_acc = [0u8; 16];
+        unsafe {
+            Native::store(got_acc.as_mut_ptr(), Native::reduce(acc_nat));
+            soft::Soft::store(want_acc.as_mut_ptr(), soft::Soft::reduce(acc_soft));
+        }
+        assert_eq!(got_acc, want_acc, "madd accumulate mismatch for c={c:#04x}");
+    }
+}
+
+#[test]
 fn uov_solve_singular() {
     let l = [0u8; O * M];
     assert!(solve::<Native>(&l, &[1; M]).is_none());
