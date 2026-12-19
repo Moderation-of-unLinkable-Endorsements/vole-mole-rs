@@ -177,14 +177,22 @@ fn ihat_kat_is_generated() {
 
 #[test]
 fn redeem_proof_bytes_scales_with_num_anchors() {
-    let selector_bytes = |num_anchors| redeem::redeem_witness_bytes(num_anchors) - redeem::redeem_witness_bytes(8);
-    assert_eq!(selector_bytes(1), 0);
-    assert_eq!(selector_bytes(9), 1);
-    assert_eq!(selector_bytes(64), 7);
-    assert_eq!(selector_bytes(65), 8);
+    let sel_bytes = |num_anchors| redeem::redeem_witness_bytes(num_anchors) - redeem::redeem_witness_bytes(1);
+    assert_eq!(sel_bytes(1), 0);
+    assert_eq!(sel_bytes(2), 1);
+    assert_eq!(sel_bytes(64), 1);
+    assert_eq!(sel_bytes(256), 1);
+    assert_eq!(sel_bytes(257), 2);
+    assert_eq!(sel_bytes(1024), 2);
+    assert_eq!(sel_bytes(65536), 2);
+    assert_eq!(sel_bytes(65537), 3);
     const {
-        assert!(redeem::redeem_proof_bytes(1) < redeem::redeem_proof_bytes(64));
-        assert!(redeem::redeem_proof_bytes(64) < redeem::redeem_proof_bytes(256));
+        let p1 = redeem::redeem_proof_bytes(1);
+        assert!(p1 == if KeccakParams::QS_DEGREE == 9 { 12570 } else { 10050 });
+        assert!(redeem::redeem_proof_bytes(2) == p1 + 17);
+        assert!(redeem::redeem_proof_bytes(2) == redeem::redeem_proof_bytes(256));
+        assert!(redeem::redeem_proof_bytes(257) == p1 + 34);
+        assert!(redeem::redeem_proof_bytes(257) == redeem::redeem_proof_bytes(65536));
     }
 }
 
@@ -245,31 +253,88 @@ fn redeem_rejects_other_anchor_set() {
     }
 }
 
-/// The selector bits beyond the number of Anchors in its last byte are constrained to be zero.
+/// The unused selector bits beyond `ceil(log2(num_anchors))` are constrained to be zero.
 #[test]
 fn redeem_rejects_selector_padding_bits() {
-    const N: usize = 7;
+    const N: usize = 7; // 3 selector bits (0..3); bits 3..8 are padding.
     let (ctx_iss, ctx_red, cd): (Context, Context, ChallengeDigest) = (filled(0x10), filled(0x20), filled(0x70));
     let sks = anchor_sks(N);
     let anchors = anchor_set(&sks);
     let cfg = RedeemConfig::new(&anchors, ctx_iss, ctx_red, 1).unwrap();
     let endorsement = issue_endorsement(&sks[N - 1]);
     let nf = derive(&endorsement.r, &ctx_red, 0);
-    let prove = |pad: bool| {
+    let prove = |pad_bit: Option<usize>| {
         let mut w = redeem::encode_redeem_witness(&ctx_iss, &ctx_red, &endorsement.r, &endorsement.s, N - 1, N, 0);
-        if pad {
-            w[redeem::redeem_witness_bytes(N) - 1] |= 1 << N;
+        if let Some(bit) = pad_bit {
+            w[redeem::REDEEM_WIT_OFF_B] |= 1 << bit;
         }
         let inst = RedeemInstance { anchors: &anchors.keys, nf, ctx_iss, ctx_red, challenge_digest: cd, max_shows: 1 };
         let proof = voleith::prove(&redeem::RedeemRelation(inst), &w, &[0x42; PROVE_SEED_BYTES]);
         [&nf[..], &proof].concat()
     };
-    assert_eq!(finalize_redeem(&cfg, &prove(false), &cd), Ok(nf));
-    // With debug assertions, the prover panics on the unsatisfied constraint.
-    #[cfg(debug_assertions)]
-    assert!(std::panic::catch_unwind(|| prove(true)).is_err());
-    #[cfg(not(debug_assertions))]
-    assert_eq!(finalize_redeem(&cfg, &prove(true), &cd), Err(Error::InvalidRequest));
+    assert_eq!(finalize_redeem(&cfg, &prove(None), &cd), Ok(nf));
+    for bit in [3, 7] {
+        // With debug assertions, the prover panics on the unsatisfied constraint.
+        #[cfg(debug_assertions)]
+        assert!(std::panic::catch_unwind(|| prove(Some(bit))).is_err(), "pad bit {bit}");
+        #[cfg(not(debug_assertions))]
+        assert_eq!(finalize_redeem(&cfg, &prove(Some(bit)), &cd), Err(Error::InvalidRequest), "pad bit {bit}");
+    }
+}
+
+#[test]
+fn binary_selector_soundness() {
+    // Verify both the idx < n range constraint and exact mux selection across power-of-two and
+    // non-power-of-two n.
+    for n in [1usize, 2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17, 63, 64, 65, 255, 256, 257] {
+        let k = selector_bits(n);
+        let nbytes = selector_bytes(n);
+        let vals: Vec<Block> = (0..n).map(|u| Block::from_u64(0x1000 + u as u64, u as u64)).collect();
+        let max_idx = 1usize << k;
+        let sample: Vec<usize> =
+            if max_idx <= 32 { (0..max_idx).collect() } else { vec![0, 1, n - 1, n.min(max_idx - 1), max_idx - 1] };
+        for idx in sample {
+            let mut w = vec![0u8; nbytes];
+            encode_selector(&mut w, n, idx);
+            let mut q = EvalQs::from_bytes(&w);
+            let bits = add_selector_constraints(&mut q, n, 0);
+            if idx < n {
+                assert_eq!(q.unsatisfied, 0, "n={n}, idx={idx} should be valid");
+                mux_constrain_eq(&mut q, vals.clone(), &bits, &vals[idx]);
+                assert_eq!(q.unsatisfied, 0, "n={n}, idx={idx} selected wrong element");
+                let wrong = vals[idx] ^ EvalQs::ONE;
+                mux_constrain_eq(&mut q, vals.clone(), &bits, &wrong);
+                assert_eq!(q.unsatisfied, 1, "n={n}, idx={idx} must reject wrong target");
+            } else {
+                assert!(q.unsatisfied > 0, "n={n}, idx={idx} out of range must be rejected");
+            }
+        }
+    }
+
+    // Exercise constrain_index_lt up to MAX_ANCHORS without allocating a MAX_ANCHORS-element mux.
+    for n in [MAX_ANCHORS / 4 + 1, MAX_ANCHORS / 2 + 1, MAX_ANCHORS - 1, MAX_ANCHORS] {
+        let nbytes = selector_bytes(n);
+        for (idx, expect_ok) in [(0, true), (n - 1, true), (n, false)] {
+            if idx >= (1usize << selector_bits(n)) {
+                continue;
+            }
+            let mut w = vec![0u8; nbytes];
+            encode_selector(&mut w, n, idx);
+            let mut q = EvalQs::from_bytes(&w);
+            let _ = add_selector_constraints(&mut q, n, 0);
+            assert_eq!(q.unsatisfied == 0, expect_ok, "large n={n}, idx={idx}");
+        }
+    }
+
+    // Non-binary field elements in selector or padding bits are rejected.
+    for bad_bit in [0, 1, 2, 3, 7] {
+        let mut w = [0u8; 1];
+        encode_selector(&mut w, 7, 5);
+        let mut q = EvalQs::from_bytes(&w);
+        q.bits[bad_bit] = Block::from_u128_const(2);
+        let _ = add_selector_constraints(&mut q, 7, 0);
+        assert!(q.unsatisfied > 0, "non-binary selector/padding bit {bad_bit} must fail");
+    }
 }
 
 #[test]
