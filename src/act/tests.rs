@@ -25,13 +25,11 @@ use wasm_bindgen_test::wasm_bindgen_test as test;
 
 fn spend_witness(credential: &Credential, pending_spend: &PendingSpend, d: Balance, ctx_cred: &Context) -> Vec<u8> {
     let st = spend::SpendState {
-        nf: credential.nf,
         t: credential.t,
         r: credential.r,
         x: credential.x,
         is_init: credential.is_init,
         s: credential.s,
-        nf_next: pending_spend.nf,
         t_next: pending_spend.t,
         r_next: pending_spend.r,
     };
@@ -97,7 +95,8 @@ fn generate_kat() -> Value {
         let (pending_credential, request) = issue::issue_request_with_seed(&kat.ctx_cred, &kat.issue_seed);
         let response = issue_response(&sk, &request, &kat.ctx_cred, kat.t_init)
             .unwrap_or_else(|e| panic!("issuance of case {i} succeeds: {e}"));
-        let (nf, r) = (pending_credential.nf, pending_credential.r);
+        let r = pending_credential.r;
+        let (c, nf) = commit(0, &r);
         let mut credential = pending_credential.finalize_issue(vk, &response).expect("issuance finalizes");
         assert_eq!((credential.t, credential.x, credential.is_init), (0, kat.t_init, true));
 
@@ -106,15 +105,17 @@ fn generate_kat() -> Value {
         let mut spends = vec![];
         for s in &kat.spends {
             let prev = Credential::from_bytes(&credential.to_bytes()).unwrap();
+            let (_, prev_nf) = commit(prev.t, &prev.r);
             let (pending_spend, request) =
                 credential.spend_request_with_seed(vk, s.d, &kat.ctx_cred, &s.challenge_digest, &s.seed).unwrap();
-            assert!(nullifiers.insert(pending_spend.nf), "repeated nullifier in case {i}");
+            let (_, nf_next) = commit(pending_spend.t, &pending_spend.r);
+            assert!(nullifiers.insert(nf_next), "repeated nullifier in case {i}");
             let witness = spend_witness(&prev, &pending_spend, s.d, &kat.ctx_cred);
             let pending_refund = verify_spend(vk, &request, &kat.ctx_cred, &s.challenge_digest)
                 .unwrap_or_else(|e| panic!("spend proof of case {i} verifies: {e}"));
-            assert!(pending_refund.nullifier() == &prev.nf && pending_refund.spend_amount() == s.d);
+            assert!(pending_refund.nullifier() == &prev_nf && pending_refund.spend_amount() == s.d);
             let resp = pending_refund.issue_refund(&sk, s.refund).expect("refund issues");
-            let (nf_next, t_next, r_next) = (pending_spend.nf, pending_spend.t, pending_spend.r);
+            let (t_next, r_next) = (pending_spend.t, pending_spend.r);
             credential = pending_spend.finalize_spend(vk, &resp).expect("spend finalizes");
             assert!(credential.t == t_next && credential.x == s.refund && !credential.is_init);
             assert_eq!(credential.balance(), t_next.checked_add(s.refund));
@@ -139,7 +140,7 @@ fn generate_kat() -> Value {
             "issuer_sk": hex(&kat.issuer_sk),
             "nf": hex(&nf),
             "r": hex(&r),
-            "commitment": hex(&commit(&nf, 0, &r)),
+            "commitment": hex(&c),
             "issue_request": hex(&request),
             "issue_response": hex(&response),
             "spends": spends,
@@ -442,8 +443,8 @@ fn serialization_roundtrip_and_validation() {
     let vk = sk.verify_key();
 
     // PendingCredential roundtrip, redacted Debug, validation, and tamper detection.
-    assert_eq!(PENDING_CREDENTIAL_BYTES, 48);
-    assert_eq!(PENDING_SPEND_BYTES, 56);
+    assert_eq!(PENDING_CREDENTIAL_BYTES, 24);
+    assert_eq!(PENDING_SPEND_BYTES, 32);
     let (pending_credential, req) = issue::issue_request_with_seed(&ctx_cred, &[0x33; SEED_BYTES]);
     assert_eq!(format!("{pending_credential:?}"), "PendingCredential { .. }");
     let pending_credential_bytes = pending_credential.to_bytes();
@@ -464,7 +465,7 @@ fn serialization_roundtrip_and_validation() {
     // different commitment.
     let bad_ctx_pending_credential = PendingCredential::from_bytes(&pending_credential_bytes, &wrong_ctx).unwrap();
     assert_eq!(bad_ctx_pending_credential.finalize_issue(vk, &resp).unwrap_err(), Error::InvalidResponse);
-    for off in [0, NF_BYTES, PENDING_CREDENTIAL_BYTES - 1] {
+    for off in [0, R_BYTES / 2, PENDING_CREDENTIAL_BYTES - 1] {
         let mut tampered = pending_credential_bytes;
         tampered[off] ^= 1;
         let bad_pending_credential = PendingCredential::from_bytes(&tampered, &ctx_cred).unwrap();
@@ -477,12 +478,12 @@ fn serialization_roundtrip_and_validation() {
     let credential_bytes = credential.to_bytes();
     assert_eq!(Credential::from_bytes(&credential_bytes[..CREDENTIAL_BYTES - 1]).unwrap_err(), Error::InvalidEncoding);
     assert_eq!(Credential::from_bytes(&[0u8; CREDENTIAL_BYTES + 1]).unwrap_err(), Error::InvalidEncoding);
-    let init_off = NF_BYTES + BALANCE_BYTES + R_BYTES + BALANCE_BYTES;
+    let init_off = BALANCE_BYTES + R_BYTES + BALANCE_BYTES;
     let mut bad_flag = credential_bytes;
     bad_flag[init_off] = 2;
     assert_eq!(Credential::from_bytes(&bad_flag).unwrap_err(), Error::InvalidEncoding);
     let mut bad_init_balance = credential_bytes;
-    bad_init_balance[NF_BYTES] = 1;
+    bad_init_balance[0] = 1;
     assert_eq!(Credential::from_bytes(&bad_init_balance).unwrap_err(), Error::InvalidEncoding);
     let credential2 = Credential::from_bytes(&credential_bytes).unwrap();
     assert_eq!(credential2.to_bytes(), credential_bytes);
@@ -510,7 +511,7 @@ fn serialization_roundtrip_and_validation() {
     // different commitment.
     let bad_ctx_pending_spend = PendingSpend::from_bytes(&pending_spend_bytes, &wrong_ctx).unwrap();
     assert_eq!(bad_ctx_pending_spend.finalize_spend(vk, &sr).unwrap_err(), Error::InvalidResponse);
-    for off in [0, NF_BYTES, NF_BYTES + BALANCE_BYTES] {
+    for off in [0, BALANCE_BYTES, PENDING_SPEND_BYTES - 1] {
         let mut tampered = pending_spend_bytes;
         tampered[off] ^= 1;
         let bad_pending_spend = PendingSpend::from_bytes(&tampered, &ctx_cred).unwrap();
@@ -531,7 +532,7 @@ fn zero_spend_and_error_variants() {
 
     // Spend with d == 0 satisfies the circuit; callers must check `spend_amount()` themselves.
     let credential = issue_credential(&sk, 40, &ctx_cred, 0x63);
-    let expected_nf = credential.nf;
+    let (_, expected_nf) = commit(credential.t, &credential.r);
     let (pending_spend, mut sreq) =
         credential.spend_request_with_seed(vk, 0, &ctx_cred, &cd, &[0x64; SEED_BYTES]).unwrap();
 
@@ -686,23 +687,21 @@ fn proof_free_issue_soundness() {
     let ctx2: Context = Sha256::digest(b"act-ctx-pf-00002").into();
     let cd: ChallengeDigest = filled(0x33);
     let chal2 = [0x42u8; QS_CHALLENGE_BYTES];
-    let nf: Nullifier = filled(0x11);
     let r: Opening = filled(0x22);
-    let nf_next: Nullifier = filled(0x71);
     let r_next: Opening = filled(0x82);
 
     // 1. Malicious client commits t != 0 at issuance and gets Tag(c, 10, ctx1, is_init=1) signed.
     //    Neither claiming is_init=true (fails b_init * t_j = 0) nor is_init=false (fails Tag
     //    signature verification) satisfies SpendRelation.
     for bad_t in [1u64, 1 << 31, 1 << 63, u64::MAX - 10] {
-        let c_bad = commit(&nf, bad_t, &r);
+        let (c_bad, nf_bad) = commit(bad_t, &r);
         let resp = issue_response(&sk, &c_bad, &ctx1, 10).unwrap();
         let s: Preimage = resp[BALANCE_BYTES..].try_into().unwrap();
         let t_next = bad_t + 10 - 1;
-        let c_next = commit(&nf_next, t_next, &r_next);
-        let rel = spend::SpendRelation { vk: vk.uov(), nf, d: 1, c_next, ctx_cred: ctx1, challenge_digest: cd };
+        let (c_next, _) = commit(t_next, &r_next);
+        let rel = spend::SpendRelation { vk: vk.uov(), nf: nf_bad, d: 1, c_next, ctx_cred: ctx1, challenge_digest: cd };
         for claimed_init in [true, false] {
-            let st = spend::SpendState { nf, t: bad_t, r, x: 10, is_init: claimed_init, s, nf_next, t_next, r_next };
+            let st = spend::SpendState { t: bad_t, r, x: 10, is_init: claimed_init, s, t_next, r_next };
             let w = spend::encode_spend_witness(&st, 1, &ctx1);
             let mut q = EvalQs::from_bytes(&w);
             rel.constraints(&mut q, &chal2);
@@ -711,27 +710,37 @@ fn proof_free_issue_soundness() {
     }
 
     // 2. Cross-context attack: credential issued under ctx1 cannot be spent under ctx2.
-    let c_ok = commit(&nf, 0, &r);
+    let (c_ok, nf) = commit(0, &r);
     let resp = issue_response(&sk, &c_ok, &ctx1, 10).unwrap();
     let s: Preimage = resp[BALANCE_BYTES..].try_into().unwrap();
-    let c_next = commit(&nf_next, 9, &r_next);
+    let (c_next, _) = commit(9, &r_next);
     let rel_wrong_ctx = spend::SpendRelation { vk: vk.uov(), nf, d: 1, c_next, ctx_cred: ctx2, challenge_digest: cd };
     for claimed_init in [true, false] {
-        let st = spend::SpendState { nf, t: 0, r, x: 10, is_init: claimed_init, s, nf_next, t_next: 9, r_next };
+        let st = spend::SpendState { t: 0, r, x: 10, is_init: claimed_init, s, t_next: 9, r_next };
         let w = spend::encode_spend_witness(&st, 1, &ctx2);
         let mut q = EvalQs::from_bytes(&w);
         rel_wrong_ctx.constraints(&mut q, &chal2);
         assert!(q.unsatisfied > 0, "cross-context spend (claimed_init={claimed_init}) must fail");
     }
 
-    // 3. Honest initial credential satisfies SpendRelation; flipping padding bit 7 or using a
-    //    non-binary b_init fails.
+    // 3. Honest initial credential satisfies SpendRelation; flipping padding bit 7, using a
+    //    non-binary b_init, or claiming a mismatched squeezed nullifier fails.
     let rel_ok = spend::SpendRelation { vk: vk.uov(), nf, d: 1, c_next, ctx_cred: ctx1, challenge_digest: cd };
-    let st_ok = spend::SpendState { nf, t: 0, r, x: 10, is_init: true, s, nf_next, t_next: 9, r_next };
+    let st_ok = spend::SpendState { t: 0, r, x: 10, is_init: true, s, t_next: 9, r_next };
     let w_ok = spend::encode_spend_witness(&st_ok, 1, &ctx1);
     let mut q = EvalQs::from_bytes(&w_ok);
     rel_ok.constraints(&mut q, &chal2);
     assert_eq!(q.unsatisfied, 0);
+
+    for pos in [0, NF_BYTES - 1] {
+        let mut bad_nf = nf;
+        bad_nf[pos] ^= 1;
+        let rel_bad_nf =
+            spend::SpendRelation { vk: vk.uov(), nf: bad_nf, d: 1, c_next, ctx_cred: ctx1, challenge_digest: cd };
+        let mut q = EvalQs::from_bytes(&w_ok);
+        rel_bad_nf.constraints(&mut q, &chal2);
+        assert!(q.unsatisfied > 0, "mismatched squeezed nullifier byte {pos} must fail");
+    }
 
     let mut w_bad_pad = w_ok.clone();
     w_bad_pad[spend::SPEND_WIT_OFF_INIT] ^= 1 << 7;

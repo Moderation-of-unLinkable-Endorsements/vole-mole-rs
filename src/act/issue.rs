@@ -15,8 +15,9 @@
 //! Proof-free issuance of credentials with an initial balance assigned by the Moderator.
 //!
 //! Instead of proving `t = 0` with an issuance ZKP, the Client sends only the 32-byte commitment
-//! `c = Com(nf, 0, r)`. The Moderator signs `Tag(c, initial_balance, ctx_cred, is_init = 1)`,
-//! domain-separating freshly issued credentials from change credentials (`is_init = 0`).
+//! `c` (the first 32 bytes of `Com(0, r)`). The Moderator signs `Tag(c, initial_balance, ctx_cred,
+//! is_init = 1)`, domain-separating freshly issued credentials from change credentials
+//! (`is_init = 0`).
 //!
 //! At spend time, `SpendRelation` treats `is_init` as a secret witness bit spliced into `Tag` and
 //! enforces `is_init * t_j = 0` for all 64 bits of `t`. A client that cheats at issuance by
@@ -40,9 +41,9 @@ pub fn issue_request(ctx_cred: &Context, rng: &mut (impl CryptoRng + ?Sized)) ->
 }
 
 pub(super) fn issue_request_with_seed(ctx_cred: &Context, seed: &Seed) -> (PendingCredential, Vec<u8>) {
-    let (nf, r) = expand_issue_seed(seed);
-    let c = commit(&nf, 0, &r);
-    (PendingCredential { nf, r, c, ctx_cred: *ctx_cred }, c.to_vec())
+    let r = expand_issue_seed(seed);
+    let (c, _) = commit(0, &r);
+    (PendingCredential { r, c, ctx_cred: *ctx_cred }, c.to_vec())
 }
 
 /// Issue an ACT for the given issuance request, assigning `initial_balance` as the initial balance.
@@ -81,6 +82,6 @@ impl PendingCredential {
         if vk.uov().eval(&s) != tag(&self.c, initial_balance, &self.ctx_cred, true) {
             return Err(Error::InvalidResponse);
         }
-        Ok(Credential { nf: self.nf, t: 0, r: self.r, x: initial_balance, is_init: true, s })
+        Ok(Credential { t: 0, r: self.r, x: initial_balance, is_init: true, s })
     }
 }
