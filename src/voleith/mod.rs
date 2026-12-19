@@ -60,7 +60,8 @@ use hash::{Shake128, Shake128X4};
 use params::{
     COMMIT_CHECK_BYTES, Layout, MAX_QS_DEGREE, QS_CHALLENGE_BYTES, VOLE_CHECK_CHALLENGE_BYTES, VOLE_CHECK_PROOF_BYTES,
 };
-pub use params::{Em128f, ParamSet};
+#[allow(unused_imports)]
+pub use params::{Em128f, Em128s, ParamSet};
 use qs::Qs;
 
 pub const PROVE_SEED_BYTES: usize = 16;

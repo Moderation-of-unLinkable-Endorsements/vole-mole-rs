@@ -250,7 +250,7 @@ fn proof_layout() {
     // One QuickSilver mask for degree 2, plus 4 for the VOLE check.
     assert_eq!(p.n_mask(), 5);
     assert_eq!(p.off_open - p.off_qs_proof, 16);
-    assert_eq!(PROOF_BYTES, 5579);
+    assert_eq!(PROOF_BYTES, if VoleithParams::TAU == 11 { 4275 } else { 5579 });
 }
 
 struct KatCase {

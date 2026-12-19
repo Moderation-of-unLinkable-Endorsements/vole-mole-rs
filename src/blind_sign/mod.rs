@@ -74,7 +74,7 @@ use crate::voleith::gf128::{Wide, embed8};
 use crate::voleith::hash::Shake128;
 use crate::voleith::params::{Layout, QS_CHALLENGE_BYTES};
 use crate::voleith::qs::Qs;
-use crate::voleith::{self, Binding, PROVE_SEED_BYTES, PendingProof, ProveSeed, Relation, VoleGenDigest};
+use crate::voleith::{self, Binding, PROVE_SEED_BYTES, ParamSet, PendingProof, ProveSeed, Relation, VoleGenDigest};
 use rand_core::CryptoRng;
 
 crate::keypair::define_keypair!("An Issuer");
@@ -138,8 +138,12 @@ struct SigRelation<'a> {
     challenge_digest: ChallengeDigest,
 }
 
+/// The VOLEitH proof parameters. Changing this changes the proof size and wire format, and so
+/// requires a new [`VERSION`].
+type VoleithParams = voleith::Em128s;
+
 impl Relation for SigRelation<'_> {
-    type Params = voleith::Em128f;
+    type Params = VoleithParams;
     const DST: Dst = PROOF_DST;
     const QS_DEGREE: usize = 2;
 
@@ -193,7 +197,7 @@ const DELAYED: Binding<'static, SigRelation<'static>> =
 const SIG_OFF_PROOF: usize = 0;
 const SIG_OFF_REFRESHER: usize = SIG_OFF_PROOF + PROOF_BYTES;
 pub const SIGNATURE_BYTES: usize = SIG_OFF_REFRESHER + REFRESHER_BYTES;
-const _: () = assert!(SIGNATURE_BYTES == 5611);
+const _: () = assert!(SIGNATURE_BYTES == if VoleithParams::TAU == 11 { 4307 } else { 5611 });
 
 /// Appendix D.3: rand_com = H(rand)
 fn commit_to_refresher(refresher: &Refresher) -> Refresher {
