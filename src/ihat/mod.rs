@@ -65,7 +65,7 @@
 //! // Issue.
 //! //
 //! // Client: Request an endorsement from Anchor 1.
-//! let (pending_endorsement, request) = ihat::issue_request(&anchor_vks[1], &ctx_iss, &mut rng);
+//! let (pending_endorsement, request) = ihat::issue_request(&ctx_iss, &mut rng);
 //! // Anchor: Respond to a valid request.
 //! let response = ihat::issue_response(&anchor_sks[1], &request, &ctx_iss).expect("valid request");
 //! // Client: Finalize the endorsement.
@@ -101,8 +101,8 @@ use crate::circuit::keccak800::{self, InputMap, Params, State, init_state, input
 use crate::circuit::uov::{Combination, qs_eval_combined_public_map};
 use crate::circuit::{add_bit_constraints, add_output_constraints};
 use crate::dst::ihat::{
-    COM as COM_DST, DERIVE as DERIVE_DST, ISSUE_PROOF as ISSUE_PROOF_DST, ISSUE_SEED as ISSUE_SEED_DST,
-    REDEEM_COMBINE as REDEEM_COMBINE_DST, REDEEM_PROOF as REDEEM_PROOF_DST, REDEEM_SEED as REDEEM_SEED_DST,
+    COM as COM_DST, DERIVE as DERIVE_DST, ISSUE_SEED as ISSUE_SEED_DST, REDEEM_COMBINE as REDEEM_COMBINE_DST,
+    REDEEM_PROOF as REDEEM_PROOF_DST, REDEEM_SEED as REDEEM_SEED_DST, TAG as TAG_DST,
 };
 use crate::dst::{Dst, Hash};
 use crate::uov::{self, M, N, Preimage};
@@ -149,7 +149,8 @@ pub type IssueResponse = [u8; ISSUE_RESPONSE_BYTES];
 pub const ENDORSEMENT_BYTES: usize = R_BYTES + N;
 /// Length of a serialized [`PendingEndorsement`].
 pub const PENDING_ENDORSEMENT_BYTES: usize = R_BYTES;
-type Commitment = uov::Target;
+const COMMITMENT_BYTES: usize = 32;
+type Commitment = [u8; COMMITMENT_BYTES];
 type Opening = [u8; R_BYTES];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -182,11 +183,13 @@ impl core::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-// Commitments.
+// Commitment and tag.
 
 const COM_OFF_R: usize = 0;
-const COM_OFF_CTX_ISS: usize = COM_OFF_R + R_BYTES;
-const COM_END: usize = COM_OFF_CTX_ISS + CTX_BYTES;
+const COM_END: usize = COM_OFF_R + R_BYTES;
+const TAG_OFF_C: usize = 0;
+const TAG_OFF_CTX_ISS: usize = TAG_OFF_C + COMMITMENT_BYTES;
+const TAG_END: usize = TAG_OFF_CTX_ISS + CTX_BYTES;
 const DERIVE_OFF_R: usize = 0;
 const DERIVE_OFF_CTX_RED: usize = DERIVE_OFF_R + R_BYTES;
 const DERIVE_OFF_SHOW_INDEX: usize = DERIVE_OFF_CTX_RED + CTX_BYTES;
@@ -199,15 +202,29 @@ fn put(state: &mut State, off: usize, b: &[u8]) {
 /// The initial state of [`commit`]:
 ///
 /// ```text
-/// 0       24         56                               96      100
-/// +-------+----------+--------------------------------+-------+
-/// | r     | ctx_iss  | zeros                          | DST   |
-/// +-------+----------+--------------------------------+-------+
+/// 0       24                                                96      100
+/// +-------+-------------------------------------------------+-------+
+/// | r     | zeros                                           | DST   |
+/// +-------+-------------------------------------------------+-------+
 /// ```
-fn com_state(r: &Opening, ctx_iss: &Context) -> State {
+fn com_state(r: &Opening) -> State {
     let mut s = init_state::<COM_END>(&COM_DST);
     put(&mut s, COM_OFF_R, r);
-    put(&mut s, COM_OFF_CTX_ISS, ctx_iss);
+    s
+}
+
+/// The initial state of [`tag`]:
+///
+/// ```text
+/// 0          32              64                                96      100
+/// +----------+----------------+---------------------------------+-------+
+/// | c        | ctx_iss        | zeros                           | DST   |
+/// +----------+----------------+---------------------------------+-------+
+/// ```
+fn tag_state(c: &Commitment, ctx_iss: &Context) -> State {
+    let mut s = init_state::<TAG_END>(&TAG_DST);
+    put(&mut s, TAG_OFF_C, c);
+    put(&mut s, TAG_OFF_CTX_ISS, ctx_iss);
     s
 }
 
@@ -233,8 +250,13 @@ fn prefix<const K: usize>(s: &State) -> [u8; K] {
     s[..K].try_into().unwrap()
 }
 
-fn commit(r: &Opening, ctx_iss: &Context) -> Commitment {
-    prefix(&keccak800::keccak_p800(com_state(r, ctx_iss)))
+fn commit(r: &Opening) -> Commitment {
+    prefix(&keccak800::keccak_p800(com_state(r)))
+}
+
+/// The UOV target signed at issuance, binding the commitment to the issuance context.
+fn tag(c: &Commitment, ctx_iss: &Context) -> uov::Target {
+    prefix(&keccak800::keccak_p800(tag_state(c, ctx_iss)))
 }
 
 fn derive(r: &Opening, ctx_red: &Context, show_index: ShowIndex) -> Nullifier {
@@ -389,7 +411,7 @@ impl<'a> AnchorSet<'a> {
     }
 
     /// Index of the Anchor whose public map takes s to t, without branching on the index.
-    fn find_issuer(&self, t: &Commitment, s: &Preimage) -> Result<usize, Error> {
+    fn find_issuer(&self, t: &uov::Target, s: &Preimage) -> Result<usize, Error> {
         let mut i = 0u64;
         let mut found = Choice::from(0);
         for (u, vk) in self.keys.iter().enumerate() {
@@ -459,7 +481,8 @@ impl<'a> RedeemConfig<'a> {
 /// endorsement more than once.
 pub struct PendingEndorsement {
     r: Opening,
-    t: Commitment,
+    c: Commitment,
+    ctx_iss: Context,
 }
 
 impl core::fmt::Debug for PendingEndorsement {
@@ -495,8 +518,8 @@ impl PendingEndorsement {
         }
         let r = read_array(&mut bytes);
         debug_assert!(bytes.is_empty());
-        let t = commit(&r, ctx_iss);
-        Ok(Self { r, t })
+        let c = commit(&r);
+        Ok(Self { r, c, ctx_iss: *ctx_iss })
     }
 }
 

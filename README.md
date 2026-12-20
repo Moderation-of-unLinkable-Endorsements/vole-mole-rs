@@ -34,15 +34,15 @@ proof size. VOLE-IHAT and VOLE-ACT use the `Small` Keccak-p[800, 12] circuit.
 |           | `issue_response`          | Issuer    | 119 B   | 0.014 ms |
 |           | `finalize_issue`          | Client    | 5611 B  | 0.24 ms  |
 |           | `verify`                  | Verifier  | —       | 0.42 ms  |
-| VOLE-IHAT | `issue_request`           | Client    | 6338 B  | 1.10 ms  |
-|           | `issue_response`          | Anchor    | 119 B   | 0.36 ms  |
+| VOLE-IHAT | `issue_request`           | Client    | 32 B    | 620 ns   |
+|           | `issue_response`          | Anchor    | 119 B   | 0.015 ms |
 |           | `finalize_issue`          | Client    | —       | 0.006 ms |
-|           | `redeem_request` (N = 1)  | Client    | 10108 B | 1.97 ms  |
-|           | `redeem_request` (N = 8)  | Client    | 10108 B | 3.02 ms  |
-|           | `redeem_request` (N = 64) | Client    | 10227 B | 11.5 ms  |
-|           | `finalize_redeem` (N = 1) | Moderator | —       | 0.68 ms  |
-|           | `finalize_redeem` (N = 8) | Moderator | —       | 1.61 ms  |
-|           | `finalize_redeem` (N = 64)| Moderator | —       | 9.19 ms  |
+|           | `redeem_request` (N = 1)  | Client    | 12352 B | 2.78 ms  |
+|           | `redeem_request` (N = 8)  | Client    | 12352 B | 3.83 ms  |
+|           | `redeem_request` (N = 64) | Client    | 12471 B | 12.2 ms  |
+|           | `finalize_redeem` (N = 1) | Moderator | —       | 0.843 ms |
+|           | `finalize_redeem` (N = 8) | Moderator | —       | 1.78 ms  |
+|           | `finalize_redeem` (N = 64)| Moderator | —       | 9.48 ms  |
 | VOLE-ACT  | `issue_request`           | Client    | 32 B    | 597 ns   |
 |           | `issue_response`          | Moderator | 127 B   | 0.014 ms |
 |           | `finalize_issue`          | Client    | —       | 0.006 ms |
