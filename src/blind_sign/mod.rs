@@ -24,7 +24,7 @@
 //! # Domain Separation
 //!
 //! Because the issuer signs the commitment without checking any properties of the message committed
-//! to (as in the IHAT issuance proof), PoMFRIT is especially susceptible to attacks from key reuse.
+//! to, PoMFRIT is especially susceptible to attacks from key reuse.
 //! Users need to make sure to use the issuance key for PoMFRIT only.
 //!
 //! # Example

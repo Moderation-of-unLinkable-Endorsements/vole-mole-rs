@@ -12,113 +12,48 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Endorsement issuance.
+//! Proof-free endorsement issuance.
 
 use super::*;
 
-const ISSUE_WIT_OFF_R: usize = 0;
-const ISSUE_WIT_OFF_STATES: usize = ISSUE_WIT_OFF_R + R_BYTES;
-pub(super) const ISSUE_WITNESS_BYTES: usize = ISSUE_WIT_OFF_STATES + COMMITTED_STATES_BYTES;
-const COM_TO_WIT: InputMap = input_map(&[(COM_OFF_R, ISSUE_WIT_OFF_R, R_BYTES)]);
+pub const ISSUE_REQUEST_BYTES: usize = COMMITMENT_BYTES;
 
-pub(super) struct IssueRelation<'a> {
-    vk: &'a uov::PublicKey,
-    t: Commitment,
-    ctx_iss: Context,
-}
-
-impl Relation for IssueRelation<'_> {
-    type Params = VoleithParams;
-    const DST: Dst = ISSUE_PROOF_DST;
-    const QS_DEGREE: usize = KeccakParams::QS_DEGREE;
-    // The first 16 witness bytes are a prefix of the uniform, secret opening `r`, so they
-    // are safe to reuse for CRT masking.
-    const REUSE_CRT_WITNESS: bool = true;
-
-    fn witness_bytes(&self) -> usize {
-        ISSUE_WITNESS_BYTES
-    }
-
-    fn hash_instance(&self, h: &mut Shake128) {
-        h.update(self.vk.digest()).update(&self.t).update(&self.ctx_iss);
-    }
-
-    fn constraints<Q: Qs>(&self, q: &mut Q, _chal2: &[u8; QS_CHALLENGE_BYTES]) {
-        add_bit_constraints(q, 8 * ISSUE_WITNESS_BYTES);
-        let public = com_state(&[0; R_BYTES], &self.ctx_iss);
-        let input = qs_input(q, &public, &COM_TO_WIT);
-        let out = KeccakParams::qs_keccak(q, &input, ISSUE_WIT_OFF_STATES, 8 * M);
-        add_output_constraints(q, &out, &self.t);
-    }
-}
-
-pub(super) fn encode_issue_witness(ctx_iss: &Context, r: &Opening) -> Vec<u8> {
-    let mut w = vec![0u8; ISSUE_WITNESS_BYTES];
-    w[ISSUE_WIT_OFF_R..][..R_BYTES].copy_from_slice(r);
-    KeccakParams::encode_committed_states(&mut w[ISSUE_WIT_OFF_STATES..], com_state(r, ctx_iss));
-    w
-}
-
-pub(super) const ISSUE_PROOF_BYTES: usize = voleith::proof_bytes::<IssueRelation>(ISSUE_WITNESS_BYTES);
-pub const ISSUE_REQUEST_BYTES: usize = M + ISSUE_PROOF_BYTES;
-const _: () = assert!(ISSUE_PROOF_BYTES == if KeccakParams::QS_DEGREE == 9 { 6728 } else { 6293 });
-
-/// Generate an IHAT issuance request for the given Anchor and issuance context.
-pub fn issue_request(
-    vk: &VerifyKey,
-    ctx_iss: &Context,
-    rng: &mut (impl CryptoRng + ?Sized),
-) -> (PendingEndorsement, Vec<u8>) {
+/// Generate a proof-free IHAT issuance request for the given issuance context.
+pub fn issue_request(ctx_iss: &Context, rng: &mut (impl CryptoRng + ?Sized)) -> (PendingEndorsement, Vec<u8>) {
     let mut seed = [0u8; SEED_BYTES];
     rng.fill_bytes(&mut seed);
-    issue_request_with_seed(vk, ctx_iss, &seed)
+    issue_request_with_seed(ctx_iss, &seed)
 }
 
-pub(super) fn issue_request_with_seed(vk: &VerifyKey, ctx_iss: &Context, seed: &Seed) -> (PendingEndorsement, Vec<u8>) {
-    let mut x = xof(&ISSUE_SEED_DST, seed);
+pub(super) fn issue_request_with_seed(ctx_iss: &Context, seed: &Seed) -> (PendingEndorsement, Vec<u8>) {
     let mut r = [0u8; R_BYTES];
-    let mut rho = [0u8; PROVE_SEED_BYTES];
-    x.squeeze(&mut r);
-    x.squeeze(&mut rho);
-
-    let t = commit(&r, ctx_iss);
-    let w = encode_issue_witness(ctx_iss, &r);
-    let relation = IssueRelation { vk: vk.uov(), t, ctx_iss: *ctx_iss };
-    let proof = voleith::prove(&relation, &w, &rho);
-    let mut req = Vec::with_capacity(ISSUE_REQUEST_BYTES);
-    req.extend_from_slice(&t);
-    req.extend_from_slice(&proof);
-    (PendingEndorsement { r, t }, req)
+    xof(&ISSUE_SEED_DST, seed).squeeze(&mut r);
+    let c = commit(&r);
+    (PendingEndorsement { r, c, ctx_iss: *ctx_iss }, c.to_vec())
 }
 
 /// Respond to an issue request for the issuance context with the Anchor's issuance key.
 ///
-/// Returns [`Error::InvalidRequest`] if the request has the wrong length or its proof doesn't
-/// verify for `ctx_iss` and the verification key corresponding to `sk`, and
+/// Returns [`Error::InvalidRequest`] if the request has the wrong length, and
 /// [`Error::SigningFailed`] if signature derivation fails.
 pub fn issue_response(sk: &IssueKey, request: &[u8], ctx_iss: &Context) -> Result<IssueResponse, Error> {
-    if request.len() != ISSUE_REQUEST_BYTES {
+    let Ok(c): Result<Commitment, _> = request.try_into() else {
         return Err(Error::InvalidRequest);
-    }
-    let t: Commitment = request[..M].try_into().unwrap();
-    let relation = IssueRelation { vk: sk.verify_key().uov(), t, ctx_iss: *ctx_iss };
-    if !voleith::verify(&relation, &request[M..]) {
-        return Err(Error::InvalidRequest);
-    }
-    sk.derive_preimage(&t).map_err(|_| Error::SigningFailed)
+    };
+    sk.derive_preimage(&tag(&c, ctx_iss)).map_err(|_| Error::SigningFailed)
 }
 
 impl PendingEndorsement {
     /// Finalize issuance with the issuing Anchor's verification key.
     ///
     /// Returns [`Error::InvalidResponse`] if `response` has the wrong length or isn't a valid
-    /// signature of the Client's commitment under `vk`. The pending endorsement is left intact so
-    /// the caller can retry with a valid response.
+    /// signature of the Client's commitment and issuance context under `vk`. The pending
+    /// endorsement is left intact so the caller can retry with a valid response.
     pub fn finalize_issue(&self, vk: &VerifyKey, response: &[u8]) -> Result<Endorsement, Error> {
         let Ok(s): Result<Preimage, _> = response.try_into() else {
             return Err(Error::InvalidResponse);
         };
-        if vk.uov().eval(&s) != self.t {
+        if vk.uov().eval(&s) != tag(&self.c, &self.ctx_iss) {
             return Err(Error::InvalidResponse);
         }
         Ok(Endorsement { r: self.r, s })

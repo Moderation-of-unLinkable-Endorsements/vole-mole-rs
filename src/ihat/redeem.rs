@@ -19,8 +19,10 @@ use super::*;
 const REDEEM_WIT_OFF_R: usize = 0;
 pub(super) const REDEEM_WIT_OFF_SHOW_INDEX: usize = REDEEM_WIT_OFF_R + R_BYTES;
 const REDEEM_WIT_OFF_S: usize = REDEEM_WIT_OFF_SHOW_INDEX + SHOW_INDEX_BYTES;
-const REDEEM_WIT_OFF_COM_STATES: usize = REDEEM_WIT_OFF_S + N;
-const REDEEM_WIT_OFF_DERIVE_STATES: usize = REDEEM_WIT_OFF_COM_STATES + COMMITTED_STATES_BYTES;
+pub(super) const REDEEM_WIT_OFF_C: usize = REDEEM_WIT_OFF_S + N;
+const REDEEM_WIT_OFF_COM_STATES: usize = REDEEM_WIT_OFF_C + COMMITMENT_BYTES;
+const REDEEM_WIT_OFF_TAG_STATES: usize = REDEEM_WIT_OFF_COM_STATES + COMMITTED_STATES_BYTES;
+const REDEEM_WIT_OFF_DERIVE_STATES: usize = REDEEM_WIT_OFF_TAG_STATES + COMMITTED_STATES_BYTES;
 const REDEEM_WIT_OFF_B: usize = REDEEM_WIT_OFF_DERIVE_STATES + COMMITTED_STATES_BYTES;
 /// Offset of the show index range equality byte in the redemption witness for an Anchor Set of
 /// `num_anchors` Anchors.
@@ -32,6 +34,7 @@ pub(super) const fn redeem_witness_bytes(num_anchors: usize) -> usize {
     redeem_wit_off_eq(num_anchors) + 1
 }
 const REDEEM_COM_TO_WIT: InputMap = input_map(&[(COM_OFF_R, REDEEM_WIT_OFF_R, R_BYTES)]);
+const REDEEM_TAG_TO_WIT: InputMap = input_map(&[(TAG_OFF_C, REDEEM_WIT_OFF_C, COMMITMENT_BYTES)]);
 const REDEEM_DERIVE_TO_WIT: InputMap = input_map(&[
     (DERIVE_OFF_R, REDEEM_WIT_OFF_R, R_BYTES),
     (DERIVE_OFF_SHOW_INDEX, REDEEM_WIT_OFF_SHOW_INDEX, SHOW_INDEX_BYTES),
@@ -115,14 +118,23 @@ impl Relation for RedeemRelation<'_> {
         add_bit_constraints(q, 8 * REDEEM_WIT_OFF_B);
         let b = add_selector_constraints(q, x.anchors.len(), REDEEM_WIT_OFF_B);
         add_range_constraints(q, REDEEM_WIT_OFF_SHOW_INDEX, redeem_wit_off_eq(x.anchors.len()), x.max_shows);
-        let com_public = com_state(&[0; R_BYTES], &x.ctx_iss);
+        let com_public = com_state(&[0; R_BYTES]);
         let com_in = qs_input(q, &com_public, &REDEEM_COM_TO_WIT);
-        let com_out = KeccakParams::qs_keccak(q, &com_in, REDEEM_WIT_OFF_COM_STATES, 8 * M);
+        let com_out = KeccakParams::qs_keccak(q, &com_in, REDEEM_WIT_OFF_COM_STATES, 8 * COMMITMENT_BYTES);
+        for (i, o) in com_out.iter().enumerate() {
+            let ci = q.witness_bit(8 * REDEEM_WIT_OFF_C + i);
+            let x = q.bit_add(o, &q.bit_lift::<1, OUTPUT_DEGREE>(&ci));
+            let v = q.bit_to_val(&x);
+            q.add_constraint::<OUTPUT_DEGREE>(&v);
+        }
+        let tag_public = tag_state(&[0; COMMITMENT_BYTES], &x.ctx_iss);
+        let tag_in = qs_input(q, &tag_public, &REDEEM_TAG_TO_WIT);
+        let tag_out = KeccakParams::qs_keccak(q, &tag_in, REDEEM_WIT_OFF_TAG_STATES, 8 * M);
         let der_public = derive_state(&[0; R_BYTES], &x.ctx_red, 0);
         let der_in = qs_input(q, &der_public, &REDEEM_DERIVE_TO_WIT);
         let der_out = KeccakParams::qs_keccak(q, &der_in, REDEEM_WIT_OFF_DERIVE_STATES, 8 * NF_BYTES);
         add_output_constraints(q, &der_out, &x.nf);
-        add_signature_constraint(q, x.anchors, &b, REDEEM_WIT_OFF_S, &com_out, chal2, &REDEEM_COMBINE_DST);
+        add_signature_constraint(q, x.anchors, &b, REDEEM_WIT_OFF_S, &tag_out, chal2, &REDEEM_COMBINE_DST);
     }
 }
 
@@ -140,10 +152,14 @@ pub(super) fn encode_redeem_witness(
     max_shows: ShowCount,
 ) -> Vec<u8> {
     let mut w = vec![0u8; redeem_witness_bytes(num_anchors)];
+    let c = commit(r);
     w[REDEEM_WIT_OFF_R..][..R_BYTES].copy_from_slice(r);
     w[REDEEM_WIT_OFF_SHOW_INDEX..][..SHOW_INDEX_BYTES].copy_from_slice(&show_index.to_le_bytes());
     w[REDEEM_WIT_OFF_S..][..N].copy_from_slice(s);
-    KeccakParams::encode_committed_states(&mut w[REDEEM_WIT_OFF_COM_STATES..], com_state(r, ctx_iss));
+    w[REDEEM_WIT_OFF_C..][..COMMITMENT_BYTES].copy_from_slice(&c);
+    KeccakParams::encode_committed_states(&mut w[REDEEM_WIT_OFF_COM_STATES..], com_state(r));
+    let tag_in = tag_state(&c, ctx_iss);
+    KeccakParams::encode_committed_states(&mut w[REDEEM_WIT_OFF_TAG_STATES..], tag_in);
     KeccakParams::encode_committed_states(&mut w[REDEEM_WIT_OFF_DERIVE_STATES..], derive_state(r, ctx_red, show_index));
     encode_selector(&mut w[REDEEM_WIT_OFF_B..], num_anchors, i);
     w[redeem_wit_off_eq(num_anchors)] = ((show_index >> 8) as u8).ct_eq(&((max_shows >> 8) as u8)).unwrap_u8();
@@ -160,7 +176,7 @@ pub const fn redeem_request_bytes(num_anchors: usize) -> usize {
     NF_BYTES + redeem_proof_bytes(num_anchors)
 }
 
-const _: () = assert!(redeem_proof_bytes(64) == if KeccakParams::QS_DEGREE == 9 { 12338 } else { 10203 });
+const _: () = assert!(redeem_proof_bytes(64) == if KeccakParams::QS_DEGREE == 9 { 16282 } else { 12447 });
 
 impl Endorsement {
     /// Generate a redemption request for `config` and `show_index`. `challenge_digest` binds the
@@ -197,7 +213,7 @@ impl Endorsement {
         if show_index >= config.max_shows {
             return Err(Error::ShowIndexOutOfRange);
         }
-        let i = config.anchors.find_issuer(&commit(&self.r, &config.ctx_iss), &self.s)?;
+        let i = config.anchors.find_issuer(&tag(&commit(&self.r), &config.ctx_iss), &self.s)?;
         let nf = derive(&self.r, &config.ctx_red, show_index);
         let w = encode_redeem_witness(
             &config.ctx_iss,

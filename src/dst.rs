@@ -85,7 +85,7 @@ define_dsts! {
     ihat = (1, crate::ihat::VERSION) {
         COM = 1,
         DERIVE = 2,
-        ISSUE_PROOF = 3,
+        TAG = 3,
         ISSUE_SEED = 4,
         REDEEM_PROOF = 5,
         REDEEM_SEED = 6,
