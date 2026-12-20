@@ -29,15 +29,19 @@ const SPEND_WIT_OFF_S: usize = SPEND_WIT_OFF_R_NEXT + R_BYTES;
 const SPEND_WIT_OFF_K1: usize = SPEND_WIT_OFF_S + N;
 const SPEND_WIT_OFF_K2: usize = SPEND_WIT_OFF_K1 + BALANCE_BYTES;
 pub(super) const SPEND_WIT_OFF_INIT: usize = SPEND_WIT_OFF_K2 + BALANCE_BYTES;
-const SPEND_WIT_OFF_COM_STATES: usize = SPEND_WIT_OFF_INIT + 1;
+pub(super) const SPEND_WIT_OFF_SALT: usize = SPEND_WIT_OFF_INIT + 1;
+const SPEND_WIT_OFF_COM_STATES: usize = SPEND_WIT_OFF_SALT + SALT_BYTES;
 const SPEND_WIT_OFF_TAG_STATES: usize = SPEND_WIT_OFF_COM_STATES + COMMITTED_STATES_BYTES;
 const SPEND_WIT_OFF_COM_NEXT_STATES: usize = SPEND_WIT_OFF_TAG_STATES + COMMITTED_STATES_BYTES;
 pub(super) const SPEND_WITNESS_BYTES: usize = SPEND_WIT_OFF_COM_NEXT_STATES + COMMITTED_STATES_BYTES;
 
 const SPEND_COM_TO_WIT: InputMap =
     input_map(&[(COM_OFF_T, SPEND_WIT_OFF_T, BALANCE_BYTES), (COM_OFF_R, SPEND_WIT_OFF_R, R_BYTES)]);
-const SPEND_TAG_TO_WIT: InputMap =
-    input_map(&[(TAG_OFF_C, SPEND_WIT_OFF_C, COMMITMENT_BYTES), (TAG_OFF_X, SPEND_WIT_OFF_X, BALANCE_BYTES)]);
+const SPEND_TAG_TO_WIT: InputMap = input_map(&[
+    (TAG_OFF_C, SPEND_WIT_OFF_C, COMMITMENT_BYTES),
+    (TAG_OFF_X, SPEND_WIT_OFF_X, BALANCE_BYTES),
+    (TAG_OFF_SALT, SPEND_WIT_OFF_SALT, SALT_BYTES),
+]);
 const SPEND_COM_NEXT_TO_WIT: InputMap =
     input_map(&[(COM_OFF_T, SPEND_WIT_OFF_T_NEXT, BALANCE_BYTES), (COM_OFF_R, SPEND_WIT_OFF_R_NEXT, R_BYTES)]);
 
@@ -152,7 +156,7 @@ impl Relation for SpendRelation<'_> {
         }
         add_output_constraints(q, &com_out[8 * COMMITMENT_BYTES..], &self.nf);
 
-        let tag_public = tag_state(&[0; COMMITMENT_BYTES], 0, &self.ctx_cred, false);
+        let tag_public = tag_state(&[0; COMMITMENT_BYTES], 0, &[0; SALT_BYTES], &self.ctx_cred, false);
         let mut input = qs_input(q, &tag_public, &SPEND_TAG_TO_WIT);
         input[8 * TAG_OFF_INIT] = b_init;
         let tag_out = KeccakParams::qs_keccak(q, &input, SPEND_WIT_OFF_TAG_STATES, 8 * M);
@@ -181,6 +185,7 @@ pub(super) struct SpendState {
     pub(super) r: Opening,
     pub(super) x: Balance,
     pub(super) is_init: bool,
+    pub(super) salt: Salt,
     pub(super) s: Preimage,
     pub(super) t_next: Balance,
     pub(super) r_next: Opening,
@@ -199,12 +204,13 @@ pub(super) fn encode_spend_witness(st: &SpendState, d: Balance, ctx_cred: &Conte
     put(SPEND_WIT_OFF_R_NEXT, &st.r_next);
     put(SPEND_WIT_OFF_S, &st.s);
     put(SPEND_WIT_OFF_INIT, &[u8::from(st.is_init)]);
+    put(SPEND_WIT_OFF_SALT, &st.salt);
     put(SPEND_WIT_OFF_K1, &carries(st.t, st.x).to_le_bytes());
     put(SPEND_WIT_OFF_K2, &carries(st.t_next, d).to_le_bytes());
     KeccakParams::encode_committed_states(&mut w[SPEND_WIT_OFF_COM_STATES..], com_in);
     KeccakParams::encode_committed_states(
         &mut w[SPEND_WIT_OFF_TAG_STATES..],
-        tag_state(&c, st.x, ctx_cred, st.is_init),
+        tag_state(&c, st.x, &st.salt, ctx_cred, st.is_init),
     );
     KeccakParams::encode_committed_states(&mut w[SPEND_WIT_OFF_COM_NEXT_STATES..], com_state(st.t_next, &st.r_next));
     w
@@ -212,8 +218,8 @@ pub(super) fn encode_spend_witness(st: &SpendState, d: Balance, ctx_cred: &Conte
 
 pub(super) const SPEND_PROOF_BYTES: usize = voleith::proof_bytes::<SpendRelation>(SPEND_WITNESS_BYTES);
 pub const SPEND_REQUEST_BYTES: usize = NF_BYTES + BALANCE_BYTES + COMMITMENT_BYTES + SPEND_PROOF_BYTES;
-pub const SPEND_RESPONSE_BYTES: usize = BALANCE_BYTES + N;
-const _: () = assert!(SPEND_PROOF_BYTES == if KeccakParams::QS_DEGREE == 9 { 17200 } else { 13365 });
+pub const SPEND_RESPONSE_BYTES: usize = BALANCE_BYTES + SALT_BYTES + N;
+const _: () = assert!(SPEND_PROOF_BYTES == if KeccakParams::QS_DEGREE == 9 { 17472 } else { 13637 });
 
 const REQ_OFF_D: usize = NF_BYTES;
 const REQ_OFF_C_NEXT: usize = REQ_OFF_D + BALANCE_BYTES;
@@ -263,7 +269,7 @@ impl Credential {
         seed: &Seed,
     ) -> Result<(PendingSpend, Vec<u8>), Error> {
         let (c, nf) = commit(self.t, &self.r);
-        let expected_tag = tag(&c, self.x, ctx_cred, self.is_init);
+        let expected_tag = tag(&c, self.x, &self.salt, ctx_cred, self.is_init);
         if !bool::from(vk.uov().eval(&self.s).ct_eq(&expected_tag)) {
             return Err(Error::WrongModerator);
         }
@@ -277,7 +283,16 @@ impl Credential {
 
         let (r_next, rho) = expand_spend_seed(seed);
         let (c_next, _) = commit(t_next, &r_next);
-        let st = SpendState { t: self.t, r: self.r, x: self.x, is_init: self.is_init, s: self.s, t_next, r_next };
+        let st = SpendState {
+            t: self.t,
+            r: self.r,
+            x: self.x,
+            is_init: self.is_init,
+            salt: self.salt,
+            s: self.s,
+            t_next,
+            r_next,
+        };
         let w = encode_spend_witness(&st, d, ctx_cred);
         let rel =
             SpendRelation { vk: vk.uov(), nf, d, c_next, ctx_cred: *ctx_cred, challenge_digest: *challenge_digest };
@@ -329,8 +344,9 @@ pub fn verify_spend(
 }
 
 impl PendingRefund {
-    /// Respond to the verified spend request with the Moderator's issuance key: sign the updated
-    /// state with the given refund. Returns the response to send to the Client.
+    /// Respond to the verified spend request with the Moderator's issuance key: sample a fresh
+    /// signing salt from `rng` and sign the updated state with the given refund. Returns the
+    /// response to send to the Client.
     ///
     /// Issue at most one refund per spend: once a response has been sent, don't call this method
     /// again, as the Client could then choose between responses with different refunds.
@@ -338,15 +354,36 @@ impl PendingRefund {
     /// Returns [`Error::WrongModerator`] if `sk` doesn't correspond to the verification key used by
     /// [`verify_spend`] (for example after a key rotation), and [`Error::SigningFailed`] if signature
     /// derivation fails.
-    pub fn issue_refund(&self, sk: &IssueKey, refund: Balance) -> Result<SpendResponse, Error> {
+    pub fn issue_refund(
+        &self,
+        sk: &IssueKey,
+        refund: Balance,
+        rng: &mut (impl CryptoRng + ?Sized),
+    ) -> Result<SpendResponse, Error> {
         if *sk.verify_key().uov().digest() != self.vk_digest {
             return Err(Error::WrongModerator);
         }
-        let s =
-            sk.derive_preimage(&tag(&self.c_next, refund, &self.ctx_cred, false)).map_err(|_| Error::SigningFailed)?;
+        let mut salt = [0u8; SALT_BYTES];
+        rng.fill_bytes(&mut salt);
+        self.issue_refund_with_salt(sk, refund, &salt)
+    }
+
+    pub(super) fn issue_refund_with_salt(
+        &self,
+        sk: &IssueKey,
+        refund: Balance,
+        salt: &Salt,
+    ) -> Result<SpendResponse, Error> {
+        if *sk.verify_key().uov().digest() != self.vk_digest {
+            return Err(Error::WrongModerator);
+        }
+        let s = sk
+            .derive_preimage(&tag(&self.c_next, refund, salt, &self.ctx_cred, false))
+            .map_err(|_| Error::SigningFailed)?;
         let mut response = [0u8; SPEND_RESPONSE_BYTES];
         response[..BALANCE_BYTES].copy_from_slice(&refund.to_le_bytes());
-        response[BALANCE_BYTES..].copy_from_slice(&s);
+        response[BALANCE_BYTES..][..SALT_BYTES].copy_from_slice(salt);
+        response[BALANCE_BYTES + SALT_BYTES..].copy_from_slice(&s);
         Ok(response)
     }
 }
@@ -362,10 +399,11 @@ impl PendingSpend {
             return Err(Error::InvalidResponse);
         }
         let x = u64::from_le_bytes(response[..BALANCE_BYTES].try_into().unwrap());
-        let s: Preimage = response[BALANCE_BYTES..].try_into().unwrap();
-        if vk.uov().eval(&s) != tag(&self.c, x, &self.ctx_cred, false) {
+        let salt: Salt = response[BALANCE_BYTES..][..SALT_BYTES].try_into().unwrap();
+        let s: Preimage = response[BALANCE_BYTES + SALT_BYTES..].try_into().unwrap();
+        if vk.uov().eval(&s) != tag(&self.c, x, &salt, &self.ctx_cred, false) {
             return Err(Error::InvalidResponse);
         }
-        Ok(Credential { t: self.t, r: self.r, x, is_init: false, s })
+        Ok(Credential { t: self.t, r: self.r, x, is_init: false, salt, s })
     }
 }

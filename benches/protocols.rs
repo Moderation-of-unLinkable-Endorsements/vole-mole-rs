@@ -46,8 +46,10 @@ fn bench_ihat(c: &mut Criterion) {
 
     g.bench_function("issue_request", |b| b.iter(|| black_box(ihat::issue_request(&ctx_iss, &mut rng))));
     let (pending_endorsement, req) = ihat::issue_request(&ctx_iss, &mut rng);
-    g.bench_function("issue_response", |b| b.iter(|| black_box(ihat::issue_response(&sk, &req, &ctx_iss).unwrap())));
-    let resp = ihat::issue_response(&sk, &req, &ctx_iss).unwrap();
+    g.bench_function("issue_response", |b| {
+        b.iter(|| black_box(ihat::issue_response(&sk, &req, &ctx_iss, &mut rng).unwrap()))
+    });
+    let resp = ihat::issue_response(&sk, &req, &ctx_iss, &mut rng).unwrap();
     g.bench_function("finalize_issue", |b| {
         b.iter(|| black_box(pending_endorsement.finalize_issue(pk, &resp).unwrap()))
     });
@@ -81,9 +83,9 @@ fn bench_act(c: &mut Criterion) {
     g.bench_function("issue_request", |b| b.iter(|| black_box(act::issue_request(&ctx_cred, &mut rng))));
     let (pending_credential, req) = act::issue_request(&ctx_cred, &mut rng);
     g.bench_function("issue_response", |b| {
-        b.iter(|| black_box(act::issue_response(&sk, &req, &ctx_cred, T_INIT).unwrap()))
+        b.iter(|| black_box(act::issue_response(&sk, &req, &ctx_cred, T_INIT, &mut rng).unwrap()))
     });
-    let resp = act::issue_response(&sk, &req, &ctx_cred, T_INIT).unwrap();
+    let resp = act::issue_response(&sk, &req, &ctx_cred, T_INIT, &mut rng).unwrap();
     g.bench_function("finalize_issue", |b| b.iter(|| black_box(pending_credential.finalize_issue(pk, &resp).unwrap())));
 
     let credential = pending_credential.finalize_issue(pk, &resp).unwrap();
@@ -95,11 +97,11 @@ fn bench_act(c: &mut Criterion) {
     g.bench_function("issue_refund", |b| {
         b.iter_batched(
             || act::verify_spend(pk, &sreq, &ctx_cred, &cd).unwrap(),
-            |pending_refund| black_box(pending_refund.issue_refund(&sk, 0).unwrap()),
+            |pending_refund| black_box(pending_refund.issue_refund(&sk, 0, &mut rng).unwrap()),
             BatchSize::SmallInput,
         )
     });
-    let sresp = act::verify_spend(pk, &sreq, &ctx_cred, &cd).unwrap().issue_refund(&sk, 0).unwrap();
+    let sresp = act::verify_spend(pk, &sreq, &ctx_cred, &cd).unwrap().issue_refund(&sk, 0, &mut rng).unwrap();
     let pending_spend_bytes = pending_spend.to_bytes();
     g.bench_function("finalize_spend", |b| {
         b.iter_batched(
