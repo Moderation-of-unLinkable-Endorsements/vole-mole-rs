@@ -118,7 +118,13 @@ use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
 /// The proof parameters. Changing either changes the proof sizes and the wire
 /// format, and so requires a new [`VERSION`].
 type VoleithParams = voleith::Em128s;
+/// Redemption runs two Keccak-p[800, 12] instances, so the 1-state degree-32 `Small` circuit is
+/// smaller than `Fast` (7,855 vs 8,790 B at N = 64 under `Em128s`).
 type KeccakParams = keccak800::Small;
+/// Issuance runs a single Keccak-p[800, 12] instance, where under `Em128s` (`TAU = 11`) the
+/// 2-state degree-9 `Fast` circuit saves 1,265 B of degree overhead against 1,100 B of extra
+/// witness, making it both smaller (5,160 vs 5,325 B) and faster than `Small`.
+type IssueKeccakParams = keccak800::Fast;
 
 const OUTPUT_DEGREE: usize = KeccakParams::OUTPUT_DEGREE;
 const COMMITTED_STATES_BYTES: usize = KeccakParams::COMMITTED_STATES_BYTES;

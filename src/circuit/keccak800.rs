@@ -49,12 +49,10 @@ pub const fn init_state<const FIELDS_END: usize>(dst: &Dst) -> State {
     s
 }
 
-#[cfg(test)]
 mod fast;
 mod small;
 
 pub struct Small;
-#[cfg(test)]
 pub struct Fast;
 
 /// D is the output degree, which can be lower than the maximum constraint degree.

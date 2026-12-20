@@ -18,7 +18,7 @@ use super::*;
 
 const ISSUE_WIT_OFF_R: usize = 0;
 const ISSUE_WIT_OFF_STATES: usize = ISSUE_WIT_OFF_R + R_BYTES;
-pub(super) const ISSUE_WITNESS_BYTES: usize = ISSUE_WIT_OFF_STATES + COMMITTED_STATES_BYTES;
+pub(super) const ISSUE_WITNESS_BYTES: usize = ISSUE_WIT_OFF_STATES + IssueKeccakParams::COMMITTED_STATES_BYTES;
 const COM_TO_WIT: InputMap = input_map(&[(COM_OFF_R, ISSUE_WIT_OFF_R, R_BYTES)]);
 
 pub(super) struct IssueRelation<'a> {
@@ -30,7 +30,7 @@ pub(super) struct IssueRelation<'a> {
 impl Relation for IssueRelation<'_> {
     type Params = VoleithParams;
     const DST: Dst = ISSUE_PROOF_DST;
-    const QS_DEGREE: usize = KeccakParams::QS_DEGREE;
+    const QS_DEGREE: usize = IssueKeccakParams::QS_DEGREE;
     // The first 16 witness bytes are a prefix of the uniform, secret opening `r`, so they
     // are safe to reuse for CRT masking.
     const REUSE_CRT_WITNESS: bool = true;
@@ -47,7 +47,7 @@ impl Relation for IssueRelation<'_> {
         add_bit_constraints(q, 8 * ISSUE_WITNESS_BYTES);
         let public = com_state(&[0; R_BYTES], &self.ctx_iss);
         let input = qs_input(q, &public, &COM_TO_WIT);
-        let out = KeccakParams::qs_keccak(q, &input, ISSUE_WIT_OFF_STATES, 8 * M);
+        let out = IssueKeccakParams::qs_keccak(q, &input, ISSUE_WIT_OFF_STATES, 8 * M);
         add_output_constraints(q, &out, &self.t);
     }
 }
@@ -55,7 +55,7 @@ impl Relation for IssueRelation<'_> {
 pub(super) fn encode_issue_witness(ctx_iss: &Context, r: &Opening) -> Vec<u8> {
     let mut w = vec![0u8; ISSUE_WITNESS_BYTES];
     w[ISSUE_WIT_OFF_R..][..R_BYTES].copy_from_slice(r);
-    KeccakParams::encode_committed_states(&mut w[ISSUE_WIT_OFF_STATES..], com_state(r, ctx_iss));
+    IssueKeccakParams::encode_committed_states(&mut w[ISSUE_WIT_OFF_STATES..], com_state(r, ctx_iss));
     w
 }
 
@@ -63,7 +63,7 @@ pub(super) const ISSUE_PROOF_BYTES: usize = voleith::proof_bytes::<IssueRelation
 pub const ISSUE_REQUEST_BYTES: usize = M + ISSUE_PROOF_BYTES;
 const _: () = assert!(
     ISSUE_PROOF_BYTES
-        == match (VoleithParams::TAU, KeccakParams::QS_DEGREE) {
+        == match (VoleithParams::TAU, IssueKeccakParams::QS_DEGREE) {
             (17, 9) => 6728,
             (17, 32) => 6293,
             (11, 9) => 5160,
