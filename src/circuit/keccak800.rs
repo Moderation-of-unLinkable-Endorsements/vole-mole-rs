@@ -39,7 +39,17 @@ const DST_OFF: usize = STATE_BYTES - DST_BYTES;
 /// An initial state with domain separation tag `dst` and all variable fields zero. Fails to compile
 /// if variable fields ending at `FIELDS_END` leave fewer than [`MIN_RESERVED_BYTES`] constant.
 pub const fn init_state<const FIELDS_END: usize>(dst: &Dst) -> State {
-    const { assert!(FIELDS_END + MIN_RESERVED_BYTES <= STATE_BYTES) };
+    init_state_with_fixed::<FIELDS_END, 0>(dst)
+}
+
+/// Like [`init_state`], but allows `FIXED_BYTES` of the variable-field prefix to count towards the
+/// reserved bytes because their values are fixed and public. For example, a public context in a
+/// signed tag is known to an attacker inverting the permutation, just like the zero padding and DST.
+pub const fn init_state_with_fixed<const FIELDS_END: usize, const FIXED_BYTES: usize>(dst: &Dst) -> State {
+    const {
+        assert!(FIXED_BYTES <= FIELDS_END);
+        assert!(FIELDS_END - FIXED_BYTES + MIN_RESERVED_BYTES <= STATE_BYTES);
+    }
     let mut s = [0u8; STATE_BYTES];
     let mut i = 0;
     while i < DST_BYTES {

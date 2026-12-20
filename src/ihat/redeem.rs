@@ -20,7 +20,8 @@ const REDEEM_WIT_OFF_R: usize = 0;
 pub(super) const REDEEM_WIT_OFF_SHOW_INDEX: usize = REDEEM_WIT_OFF_R + R_BYTES;
 const REDEEM_WIT_OFF_S: usize = REDEEM_WIT_OFF_SHOW_INDEX + SHOW_INDEX_BYTES;
 pub(super) const REDEEM_WIT_OFF_C: usize = REDEEM_WIT_OFF_S + N;
-const REDEEM_WIT_OFF_COM_STATES: usize = REDEEM_WIT_OFF_C + COMMITMENT_BYTES;
+pub(super) const REDEEM_WIT_OFF_SALT: usize = REDEEM_WIT_OFF_C + COMMITMENT_BYTES;
+const REDEEM_WIT_OFF_COM_STATES: usize = REDEEM_WIT_OFF_SALT + SALT_BYTES;
 const REDEEM_WIT_OFF_TAG_STATES: usize = REDEEM_WIT_OFF_COM_STATES + COMMITTED_STATES_BYTES;
 const REDEEM_WIT_OFF_DERIVE_STATES: usize = REDEEM_WIT_OFF_TAG_STATES + COMMITTED_STATES_BYTES;
 const REDEEM_WIT_OFF_B: usize = REDEEM_WIT_OFF_DERIVE_STATES + COMMITTED_STATES_BYTES;
@@ -34,7 +35,8 @@ pub(super) const fn redeem_witness_bytes(num_anchors: usize) -> usize {
     redeem_wit_off_eq(num_anchors) + 1
 }
 const REDEEM_COM_TO_WIT: InputMap = input_map(&[(COM_OFF_R, REDEEM_WIT_OFF_R, R_BYTES)]);
-const REDEEM_TAG_TO_WIT: InputMap = input_map(&[(TAG_OFF_C, REDEEM_WIT_OFF_C, COMMITMENT_BYTES)]);
+const REDEEM_TAG_TO_WIT: InputMap =
+    input_map(&[(TAG_OFF_C, REDEEM_WIT_OFF_C, COMMITMENT_BYTES), (TAG_OFF_SALT, REDEEM_WIT_OFF_SALT, SALT_BYTES)]);
 const REDEEM_DERIVE_TO_WIT: InputMap = input_map(&[
     (DERIVE_OFF_R, REDEEM_WIT_OFF_R, R_BYTES),
     (DERIVE_OFF_SHOW_INDEX, REDEEM_WIT_OFF_SHOW_INDEX, SHOW_INDEX_BYTES),
@@ -127,7 +129,7 @@ impl Relation for RedeemRelation<'_> {
             let v = q.bit_to_val(&x);
             q.add_constraint::<OUTPUT_DEGREE>(&v);
         }
-        let tag_public = tag_state(&[0; COMMITMENT_BYTES], &x.ctx_iss);
+        let tag_public = tag_state(&[0; COMMITMENT_BYTES], &[0; SALT_BYTES], &x.ctx_iss);
         let tag_in = qs_input(q, &tag_public, &REDEEM_TAG_TO_WIT);
         let tag_out = KeccakParams::qs_keccak(q, &tag_in, REDEEM_WIT_OFF_TAG_STATES, 8 * M);
         let der_public = derive_state(&[0; R_BYTES], &x.ctx_red, 0);
@@ -145,6 +147,7 @@ pub(super) fn encode_redeem_witness(
     ctx_iss: &Context,
     ctx_red: &Context,
     r: &Opening,
+    salt: &Salt,
     s: &Preimage,
     i: usize,
     num_anchors: usize,
@@ -157,8 +160,9 @@ pub(super) fn encode_redeem_witness(
     w[REDEEM_WIT_OFF_SHOW_INDEX..][..SHOW_INDEX_BYTES].copy_from_slice(&show_index.to_le_bytes());
     w[REDEEM_WIT_OFF_S..][..N].copy_from_slice(s);
     w[REDEEM_WIT_OFF_C..][..COMMITMENT_BYTES].copy_from_slice(&c);
+    w[REDEEM_WIT_OFF_SALT..][..SALT_BYTES].copy_from_slice(salt);
     KeccakParams::encode_committed_states(&mut w[REDEEM_WIT_OFF_COM_STATES..], com_state(r));
-    let tag_in = tag_state(&c, ctx_iss);
+    let tag_in = tag_state(&c, salt, ctx_iss);
     KeccakParams::encode_committed_states(&mut w[REDEEM_WIT_OFF_TAG_STATES..], tag_in);
     KeccakParams::encode_committed_states(&mut w[REDEEM_WIT_OFF_DERIVE_STATES..], derive_state(r, ctx_red, show_index));
     encode_selector(&mut w[REDEEM_WIT_OFF_B..], num_anchors, i);
@@ -176,7 +180,7 @@ pub const fn redeem_request_bytes(num_anchors: usize) -> usize {
     NF_BYTES + redeem_proof_bytes(num_anchors)
 }
 
-const _: () = assert!(redeem_proof_bytes(64) == if KeccakParams::QS_DEGREE == 9 { 16282 } else { 12447 });
+const _: () = assert!(redeem_proof_bytes(64) == if KeccakParams::QS_DEGREE == 9 { 16554 } else { 12719 });
 
 impl Endorsement {
     /// Generate a redemption request for `config` and `show_index`. `challenge_digest` binds the
@@ -213,12 +217,13 @@ impl Endorsement {
         if show_index >= config.max_shows {
             return Err(Error::ShowIndexOutOfRange);
         }
-        let i = config.anchors.find_issuer(&tag(&commit(&self.r), &config.ctx_iss), &self.s)?;
+        let i = config.anchors.find_issuer(&tag(&commit(&self.r), &self.salt, &config.ctx_iss), &self.s)?;
         let nf = derive(&self.r, &config.ctx_red, show_index);
         let w = encode_redeem_witness(
             &config.ctx_iss,
             &config.ctx_red,
             &self.r,
+            &self.salt,
             &self.s,
             i,
             config.anchors.len(),

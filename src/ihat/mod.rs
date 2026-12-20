@@ -67,7 +67,7 @@
 //! // Client: Request an endorsement from Anchor 1.
 //! let (pending_endorsement, request) = ihat::issue_request(&ctx_iss, &mut rng);
 //! // Anchor: Respond to a valid request.
-//! let response = ihat::issue_response(&anchor_sks[1], &request, &ctx_iss).expect("valid request");
+//! let response = ihat::issue_response(&anchor_sks[1], &request, &ctx_iss, &mut rng).expect("valid request");
 //! // Client: Finalize the endorsement.
 //! let endorsement = pending_endorsement.finalize_issue(&anchor_vks[1], &response).unwrap();
 //!
@@ -97,7 +97,9 @@ mod redeem;
 pub use issue::{ISSUE_REQUEST_BYTES, issue_request, issue_response};
 pub use redeem::{finalize_redeem, redeem_request_bytes};
 
-use crate::circuit::keccak800::{self, InputMap, Params, State, init_state, input_map, qs_byte, qs_input};
+use crate::circuit::keccak800::{
+    self, InputMap, Params, State, init_state, init_state_with_fixed, input_map, qs_byte, qs_input,
+};
 use crate::circuit::uov::{Combination, qs_eval_combined_public_map};
 use crate::circuit::{add_bit_constraints, add_output_constraints};
 use crate::dst::ihat::{
@@ -133,6 +135,7 @@ const SHOW_INDEX_BITS: usize = 16;
 pub const NF_BYTES: usize = 24;
 pub const CTX_BYTES: usize = 32;
 pub const CHALLENGE_DIGEST_BYTES: usize = 32;
+const SALT_BYTES: usize = 16;
 const SEED_BYTES: usize = 32;
 // Endorsements can share a context, so one guess for `r` can be checked against many targets.
 // With 192 bits, generic classical search still costs about 2^128 guesses for 2^64 targets.
@@ -143,15 +146,16 @@ pub type Context = [u8; CTX_BYTES];
 pub type ChallengeDigest = [u8; CHALLENGE_DIGEST_BYTES];
 type Seed = [u8; SEED_BYTES];
 /// Length of an issue response.
-pub const ISSUE_RESPONSE_BYTES: usize = N;
+pub const ISSUE_RESPONSE_BYTES: usize = SALT_BYTES + N;
 pub type IssueResponse = [u8; ISSUE_RESPONSE_BYTES];
 /// Length of a serialized [`Endorsement`].
-pub const ENDORSEMENT_BYTES: usize = R_BYTES + N;
+pub const ENDORSEMENT_BYTES: usize = R_BYTES + SALT_BYTES + N;
 /// Length of a serialized [`PendingEndorsement`].
 pub const PENDING_ENDORSEMENT_BYTES: usize = R_BYTES;
 const COMMITMENT_BYTES: usize = 32;
 type Commitment = [u8; COMMITMENT_BYTES];
 type Opening = [u8; R_BYTES];
+type Salt = [u8; SALT_BYTES];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -188,7 +192,8 @@ impl std::error::Error for Error {}
 const COM_OFF_R: usize = 0;
 const COM_END: usize = COM_OFF_R + R_BYTES;
 const TAG_OFF_C: usize = 0;
-const TAG_OFF_CTX_ISS: usize = TAG_OFF_C + COMMITMENT_BYTES;
+const TAG_OFF_SALT: usize = TAG_OFF_C + COMMITMENT_BYTES;
+const TAG_OFF_CTX_ISS: usize = TAG_OFF_SALT + SALT_BYTES;
 const TAG_END: usize = TAG_OFF_CTX_ISS + CTX_BYTES;
 const DERIVE_OFF_R: usize = 0;
 const DERIVE_OFF_CTX_RED: usize = DERIVE_OFF_R + R_BYTES;
@@ -216,14 +221,15 @@ fn com_state(r: &Opening) -> State {
 /// The initial state of [`tag`]:
 ///
 /// ```text
-/// 0          32              64                                96      100
-/// +----------+----------------+---------------------------------+-------+
-/// | c        | ctx_iss        | zeros                           | DST   |
-/// +----------+----------------+---------------------------------+-------+
+/// 0          32    48           80                        96      100
+/// +----------+------+------------+-------------------------+-------+
+/// | c        | salt | ctx_iss    | zeros                   | DST   |
+/// +----------+------+------------+-------------------------+-------+
 /// ```
-fn tag_state(c: &Commitment, ctx_iss: &Context) -> State {
-    let mut s = init_state::<TAG_END>(&TAG_DST);
+fn tag_state(c: &Commitment, salt: &Salt, ctx_iss: &Context) -> State {
+    let mut s = init_state_with_fixed::<TAG_END, CTX_BYTES>(&TAG_DST);
     put(&mut s, TAG_OFF_C, c);
+    put(&mut s, TAG_OFF_SALT, salt);
     put(&mut s, TAG_OFF_CTX_ISS, ctx_iss);
     s
 }
@@ -254,9 +260,10 @@ fn commit(r: &Opening) -> Commitment {
     prefix(&keccak800::keccak_p800(com_state(r)))
 }
 
-/// The UOV target signed at issuance, binding the commitment to the issuance context.
-fn tag(c: &Commitment, ctx_iss: &Context) -> uov::Target {
-    prefix(&keccak800::keccak_p800(tag_state(c, ctx_iss)))
+/// The salted UOV target signed at issuance. Keeping the salt secret in redemption witnesses
+/// preserves unlinkability even when it is chosen by the Anchor.
+fn tag(c: &Commitment, salt: &Salt, ctx_iss: &Context) -> uov::Target {
+    prefix(&keccak800::keccak_p800(tag_state(c, salt, ctx_iss)))
 }
 
 fn derive(r: &Opening, ctx_red: &Context, show_index: ShowIndex) -> Nullifier {
@@ -527,6 +534,7 @@ impl PendingEndorsement {
 #[derive(Clone)]
 pub struct Endorsement {
     r: Opening,
+    salt: Salt,
     s: Preimage,
 }
 
@@ -544,6 +552,7 @@ impl Endorsement {
         let mut out = [0u8; ENDORSEMENT_BYTES];
         let mut dst = out.as_mut_slice();
         write_slice(&mut dst, &self.r);
+        write_slice(&mut dst, &self.salt);
         write_slice(&mut dst, &self.s);
         debug_assert!(dst.is_empty());
         out
@@ -560,9 +569,10 @@ impl Endorsement {
             return Err(Error::InvalidEncoding);
         }
         let r = read_array(&mut bytes);
+        let salt = read_array(&mut bytes);
         let s = read_array(&mut bytes);
         debug_assert!(bytes.is_empty());
-        Ok(Self { r, s })
+        Ok(Self { r, salt, s })
     }
 }
 

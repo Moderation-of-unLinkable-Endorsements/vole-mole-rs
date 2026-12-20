@@ -34,21 +34,21 @@ proof size. VOLE-IHAT and VOLE-ACT use the `Small` Keccak-p[800, 12] circuit.
 |           | `issue_response`          | Issuer    | 119 B   | 0.014 ms |
 |           | `finalize_issue`          | Client    | 5611 B  | 0.24 ms  |
 |           | `verify`                  | Verifier  | —       | 0.42 ms  |
-| VOLE-IHAT | `issue_request`           | Client    | 32 B    | 620 ns   |
-|           | `issue_response`          | Anchor    | 119 B   | 0.015 ms |
+| VOLE-IHAT | `issue_request`           | Client    | 32 B    | 617 ns   |
+|           | `issue_response`          | Anchor    | 135 B   | 0.015 ms |
 |           | `finalize_issue`          | Client    | —       | 0.006 ms |
-|           | `redeem_request` (N = 1)  | Client    | 12352 B | 2.78 ms  |
-|           | `redeem_request` (N = 8)  | Client    | 12352 B | 3.83 ms  |
-|           | `redeem_request` (N = 64) | Client    | 12471 B | 12.2 ms  |
-|           | `finalize_redeem` (N = 1) | Moderator | —       | 0.843 ms |
-|           | `finalize_redeem` (N = 8) | Moderator | —       | 1.78 ms  |
-|           | `finalize_redeem` (N = 64)| Moderator | —       | 9.48 ms  |
-| VOLE-ACT  | `issue_request`           | Client    | 32 B    | 597 ns   |
-|           | `issue_response`          | Moderator | 127 B   | 0.014 ms |
+|           | `redeem_request` (N = 1)  | Client    | 12624 B | 2.76 ms  |
+|           | `redeem_request` (N = 8)  | Client    | 12624 B | 3.77 ms  |
+|           | `redeem_request` (N = 64) | Client    | 12743 B | 12.1 ms  |
+|           | `finalize_redeem` (N = 1) | Moderator | —       | 0.842 ms |
+|           | `finalize_redeem` (N = 8) | Moderator | —       | 1.75 ms  |
+|           | `finalize_redeem` (N = 64)| Moderator | —       | 9.26 ms  |
+| VOLE-ACT  | `issue_request`           | Client    | 32 B    | 600 ns   |
+|           | `issue_response`          | Moderator | 143 B   | 0.015 ms |
 |           | `finalize_issue`          | Client    | —       | 0.006 ms |
-|           | `spend_request`           | Client    | 13837 B | 2.81 ms  |
-|           | `verify_spend`            | Moderator | —       | 0.92 ms  |
-|           | `issue_refund`            | Moderator | 127 B   | 0.015 ms |
+|           | `spend_request`           | Client    | 13701 B | 2.83 ms  |
+|           | `verify_spend`            | Moderator | —       | 0.891 ms |
+|           | `issue_refund`            | Moderator | 143 B   | 0.016 ms |
 |           | `finalize_spend`          | Client    | —       | 0.006 ms |
 
 ## License

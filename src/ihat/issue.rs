@@ -32,30 +32,56 @@ pub(super) fn issue_request_with_seed(ctx_iss: &Context, seed: &Seed) -> (Pendin
     (PendingEndorsement { r, c, ctx_iss: *ctx_iss }, c.to_vec())
 }
 
-/// Respond to an issue request for the issuance context with the Anchor's issuance key.
+/// Respond to an issue request for the issuance context with the Anchor's issuance key. Samples a
+/// fresh signing salt from `rng`.
 ///
 /// Returns [`Error::InvalidRequest`] if the request has the wrong length, and
 /// [`Error::SigningFailed`] if signature derivation fails.
-pub fn issue_response(sk: &IssueKey, request: &[u8], ctx_iss: &Context) -> Result<IssueResponse, Error> {
+pub fn issue_response(
+    sk: &IssueKey,
+    request: &[u8],
+    ctx_iss: &Context,
+    rng: &mut (impl CryptoRng + ?Sized),
+) -> Result<IssueResponse, Error> {
+    if request.len() != ISSUE_REQUEST_BYTES {
+        return Err(Error::InvalidRequest);
+    }
+    let mut salt = [0u8; SALT_BYTES];
+    rng.fill_bytes(&mut salt);
+    issue_response_with_salt(sk, request, ctx_iss, &salt)
+}
+
+pub(super) fn issue_response_with_salt(
+    sk: &IssueKey,
+    request: &[u8],
+    ctx_iss: &Context,
+    salt: &Salt,
+) -> Result<IssueResponse, Error> {
     let Ok(c): Result<Commitment, _> = request.try_into() else {
         return Err(Error::InvalidRequest);
     };
-    sk.derive_preimage(&tag(&c, ctx_iss)).map_err(|_| Error::SigningFailed)
+    let mut response = [0u8; ISSUE_RESPONSE_BYTES];
+    response[..SALT_BYTES].copy_from_slice(salt);
+    let s = sk.derive_preimage(&tag(&c, salt, ctx_iss)).map_err(|_| Error::SigningFailed)?;
+    response[SALT_BYTES..].copy_from_slice(&s);
+    Ok(response)
 }
 
 impl PendingEndorsement {
     /// Finalize issuance with the issuing Anchor's verification key.
     ///
     /// Returns [`Error::InvalidResponse`] if `response` has the wrong length or isn't a valid
-    /// signature of the Client's commitment and issuance context under `vk`. The pending
-    /// endorsement is left intact so the caller can retry with a valid response.
+    /// signature of the Client's commitment, signing salt, and issuance context under `vk`. The
+    /// pending endorsement is left intact so the caller can retry with a valid response.
     pub fn finalize_issue(&self, vk: &VerifyKey, response: &[u8]) -> Result<Endorsement, Error> {
-        let Ok(s): Result<Preimage, _> = response.try_into() else {
-            return Err(Error::InvalidResponse);
-        };
-        if vk.uov().eval(&s) != tag(&self.c, &self.ctx_iss) {
+        if response.len() != ISSUE_RESPONSE_BYTES {
             return Err(Error::InvalidResponse);
         }
-        Ok(Endorsement { r: self.r, s })
+        let salt: Salt = response[..SALT_BYTES].try_into().unwrap();
+        let s: Preimage = response[SALT_BYTES..].try_into().unwrap();
+        if vk.uov().eval(&s) != tag(&self.c, &salt, &self.ctx_iss) {
+            return Err(Error::InvalidResponse);
+        }
+        Ok(Endorsement { r: self.r, salt, s })
     }
 }

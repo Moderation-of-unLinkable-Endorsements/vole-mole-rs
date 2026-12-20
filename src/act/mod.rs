@@ -57,7 +57,7 @@
 //! // Client: Request a credential (no zero-knowledge proof required at issuance).
 //! let (pending_credential, request) = act::issue_request(&ctx_cred, &mut rng);
 //! // Moderator: Respond to a valid request, assigning an initial balance of 100.
-//! let response = act::issue_response(&sk, &request, &ctx_cred, 100).expect("valid request");
+//! let response = act::issue_response(&sk, &request, &ctx_cred, 100, &mut rng).expect("valid request");
 //! // Client: Finalize the credential.
 //! let credential = pending_credential.finalize_issue(vk, &response).unwrap();
 //! assert_eq!(credential.balance(), Some(100));
@@ -73,7 +73,7 @@
 //! let pending_refund = act::verify_spend(vk, &request, &ctx_cred, &challenge_digest).expect("valid request");
 //! assert_eq!(pending_refund.spend_amount(), 30);
 //! assert!(spent.insert(*pending_refund.nullifier()));
-//! let response = pending_refund.issue_refund(&sk, 5).unwrap();
+//! let response = pending_refund.issue_refund(&sk, 5, &mut rng).unwrap();
 //! // Client: Finalize the spend and keep the updated credential.
 //! let credential = pending_spend.finalize_spend(vk, &response).unwrap();
 //! assert_eq!(credential.balance(), Some(75));
@@ -89,7 +89,9 @@ mod spend;
 pub use issue::{ISSUE_REQUEST_BYTES, issue_request, issue_response};
 pub use spend::{SPEND_REQUEST_BYTES, SPEND_RESPONSE_BYTES, verify_spend};
 
-use crate::circuit::keccak800::{self, InputMap, Params, State, init_state, input_map, qs_byte, qs_input};
+use crate::circuit::keccak800::{
+    self, InputMap, Params, State, init_state, init_state_with_fixed, input_map, qs_byte, qs_input,
+};
 use crate::circuit::uov::{Combination, qs_eval_combined_public_map};
 use crate::circuit::{add_bit_constraints, add_output_constraints};
 use crate::dst::act::{
@@ -124,6 +126,7 @@ pub const NF_BYTES: usize = 24;
 pub const CTX_BYTES: usize = 32;
 pub const CHALLENGE_DIGEST_BYTES: usize = 32;
 const COMMITMENT_BYTES: usize = 32;
+const SALT_BYTES: usize = 16;
 const SEED_BYTES: usize = 32;
 const R_BYTES: usize = 24;
 
@@ -132,12 +135,13 @@ pub type Context = [u8; CTX_BYTES];
 pub type ChallengeDigest = [u8; CHALLENGE_DIGEST_BYTES];
 type Seed = [u8; SEED_BYTES];
 type Commitment = [u8; COMMITMENT_BYTES];
+type Salt = [u8; SALT_BYTES];
 /// Length of an issue response.
-pub const ISSUE_RESPONSE_BYTES: usize = BALANCE_BYTES + N;
+pub const ISSUE_RESPONSE_BYTES: usize = BALANCE_BYTES + SALT_BYTES + N;
 pub type IssueResponse = [u8; ISSUE_RESPONSE_BYTES];
 pub type SpendResponse = [u8; SPEND_RESPONSE_BYTES];
 /// Length of a serialized [`Credential`].
-pub const CREDENTIAL_BYTES: usize = BALANCE_BYTES + R_BYTES + BALANCE_BYTES + 1 + N;
+pub const CREDENTIAL_BYTES: usize = BALANCE_BYTES + R_BYTES + BALANCE_BYTES + 1 + SALT_BYTES + N;
 /// Length of a serialized [`PendingCredential`].
 pub const PENDING_CREDENTIAL_BYTES: usize = R_BYTES;
 /// Length of a serialized [`PendingSpend`].
@@ -179,7 +183,8 @@ const COM_OFF_R: usize = COM_OFF_T + BALANCE_BYTES;
 const COM_END: usize = COM_OFF_R + R_BYTES;
 const TAG_OFF_C: usize = 0;
 const TAG_OFF_X: usize = TAG_OFF_C + COMMITMENT_BYTES;
-const TAG_OFF_CTX: usize = TAG_OFF_X + BALANCE_BYTES;
+const TAG_OFF_SALT: usize = TAG_OFF_X + BALANCE_BYTES;
+const TAG_OFF_CTX: usize = TAG_OFF_SALT + SALT_BYTES;
 const TAG_OFF_INIT: usize = TAG_OFF_CTX + CTX_BYTES;
 const TAG_END: usize = TAG_OFF_INIT + 1;
 
@@ -202,15 +207,16 @@ fn com_state(t: Balance, r: &Opening) -> State {
 /// `0x01` for freshly issued credentials or `0x00` for change credentials:
 ///
 /// ```text
-/// 0          32    40         72        73            96      100
-/// +----------+-----+----------+---------+-------------+-------+
-/// | c        | x   | ctx_cred | is_init | zeros       | DST   |
-/// +----------+-----+----------+---------+-------------+-------+
+/// 0          32    40    56           88        89       96      100
+/// +----------+-----+------+------------+---------+--------+-------+
+/// | c        | x   | salt | ctx_cred   | is_init | zeros  | DST   |
+/// +----------+-----+------+------------+---------+--------+-------+
 /// ```
-fn tag_state(c: &Commitment, x: Balance, ctx_cred: &Context, is_init: bool) -> State {
-    let mut s = init_state::<TAG_END>(&TAG_DST);
+fn tag_state(c: &Commitment, x: Balance, salt: &Salt, ctx_cred: &Context, is_init: bool) -> State {
+    let mut s = init_state_with_fixed::<TAG_END, CTX_BYTES>(&TAG_DST);
     s[TAG_OFF_C..][..COMMITMENT_BYTES].copy_from_slice(c);
     s[TAG_OFF_X..][..BALANCE_BYTES].copy_from_slice(&x.to_le_bytes());
+    s[TAG_OFF_SALT..][..SALT_BYTES].copy_from_slice(salt);
     s[TAG_OFF_CTX..][..CTX_BYTES].copy_from_slice(ctx_cred);
     s[TAG_OFF_INIT] = u8::from(is_init);
     s
@@ -230,14 +236,15 @@ fn commit(t: Balance, r: &Opening) -> (Commitment, Nullifier) {
     )
 }
 
-/// The UOV target signed for a commitment, refund/initial balance, credential context, and
-/// issuance flag (`is_init = true` at issuance, `false` for change credentials): a prefix of
-/// Keccak-p[800, 12] (the MiniSHAKE permutation) applied to the encoded inputs. The signature binds
-/// the credential to `ctx_cred` and domain-separates freshly issued credentials from change
-/// credentials so the spend circuit can lazily enforce `t = 0` at first spend without an issuance
-/// proof.
-fn tag(c: &Commitment, x: Balance, ctx_cred: &Context, is_init: bool) -> uov::Target {
-    keccak800::keccak_p800(tag_state(c, x, ctx_cred, is_init))[..M].try_into().unwrap()
+/// The UOV target for a credential, a prefix of Keccak-p[800, 12] applied to the encoded inputs:
+///
+/// - `c`: The credential commitment.
+/// - `x`: The initial balance at issuance or the refund for a change credential.
+/// - `salt`: A fresh signing salt that.
+/// - `ctx_cred`: The credential context to which the signature binds the credential.
+/// - `is_init`: `true` for the initial issuance and `false` for re-issuance after a spend.
+fn tag(c: &Commitment, x: Balance, salt: &Salt, ctx_cred: &Context, is_init: bool) -> uov::Target {
+    keccak800::keccak_p800(tag_state(c, x, salt, ctx_cred, is_init))[..M].try_into().unwrap()
 }
 
 // Credentials.
@@ -274,6 +281,7 @@ pub struct Credential {
     r: Opening,
     x: Balance,
     is_init: bool,
+    salt: Salt,
     s: Preimage,
 }
 
@@ -363,6 +371,7 @@ impl Credential {
         write_slice(&mut dst, &self.r);
         write_slice(&mut dst, &self.x.to_le_bytes());
         write_slice(&mut dst, &[u8::from(self.is_init)]);
+        write_slice(&mut dst, &self.salt);
         write_slice(&mut dst, &self.s);
         debug_assert!(dst.is_empty());
         out
@@ -392,9 +401,10 @@ impl Credential {
         if is_init && t != 0 {
             return Err(Error::InvalidEncoding);
         }
+        let salt = read_array(&mut bytes);
         let s = read_array(&mut bytes);
         debug_assert!(bytes.is_empty());
-        Ok(Self { t, r, x, is_init, s })
+        Ok(Self { t, r, x, is_init, salt, s })
     }
 }
 

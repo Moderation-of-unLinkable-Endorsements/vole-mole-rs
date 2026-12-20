@@ -15,9 +15,9 @@
 //! Proof-free issuance of credentials with an initial balance assigned by the Moderator.
 //!
 //! Instead of proving `t = 0` with an issuance ZKP, the Client sends only the 32-byte commitment
-//! `c` (the first 32 bytes of `Com(0, r)`). The Moderator signs `Tag(c, initial_balance, ctx_cred,
-//! is_init = 1)`, domain-separating freshly issued credentials from change credentials
-//! (`is_init = 0`).
+//! `c` (the first 32 bytes of `Com(0, r)`). The Moderator samples a fresh signing salt and signs
+//! `Tag(c, initial_balance, salt, ctx_cred, is_init = 1)`, domain-separating freshly issued
+//! credentials from change credentials (`is_init = 0`).
 //!
 //! At spend time, `SpendRelation` treats `is_init` as a secret witness bit spliced into `Tag` and
 //! enforces `is_init * t_j = 0` for all 64 bits of `t`. A client that cheats at issuance by
@@ -47,6 +47,7 @@ pub(super) fn issue_request_with_seed(ctx_cred: &Context, seed: &Seed) -> (Pendi
 }
 
 /// Issue an ACT for the given issuance request, assigning `initial_balance` as the initial balance.
+/// Samples a fresh signing salt from `rng`.
 ///
 /// Returns [`Error::InvalidRequest`] if the request has the wrong length, and
 /// [`Error::SigningFailed`] if signature derivation fails.
@@ -55,14 +56,31 @@ pub fn issue_response(
     request: &[u8],
     ctx_cred: &Context,
     initial_balance: Balance,
+    rng: &mut (impl CryptoRng + ?Sized),
+) -> Result<IssueResponse, Error> {
+    if request.len() != ISSUE_REQUEST_BYTES {
+        return Err(Error::InvalidRequest);
+    }
+    let mut salt = [0u8; SALT_BYTES];
+    rng.fill_bytes(&mut salt);
+    issue_response_with_salt(sk, request, ctx_cred, initial_balance, &salt)
+}
+
+pub(super) fn issue_response_with_salt(
+    sk: &IssueKey,
+    request: &[u8],
+    ctx_cred: &Context,
+    initial_balance: Balance,
+    salt: &Salt,
 ) -> Result<IssueResponse, Error> {
     let Ok(c): Result<Commitment, _> = request.try_into() else {
         return Err(Error::InvalidRequest);
     };
-    let s = sk.derive_preimage(&tag(&c, initial_balance, ctx_cred, true)).map_err(|_| Error::SigningFailed)?;
+    let s = sk.derive_preimage(&tag(&c, initial_balance, salt, ctx_cred, true)).map_err(|_| Error::SigningFailed)?;
     let mut response = [0u8; ISSUE_RESPONSE_BYTES];
     response[..BALANCE_BYTES].copy_from_slice(&initial_balance.to_le_bytes());
-    response[BALANCE_BYTES..].copy_from_slice(&s);
+    response[BALANCE_BYTES..][..SALT_BYTES].copy_from_slice(salt);
+    response[BALANCE_BYTES + SALT_BYTES..].copy_from_slice(&s);
     Ok(response)
 }
 
@@ -78,10 +96,11 @@ impl PendingCredential {
             return Err(Error::InvalidResponse);
         }
         let initial_balance = u64::from_le_bytes(response[..BALANCE_BYTES].try_into().unwrap());
-        let s: Preimage = response[BALANCE_BYTES..].try_into().unwrap();
-        if vk.uov().eval(&s) != tag(&self.c, initial_balance, &self.ctx_cred, true) {
+        let salt: Salt = response[BALANCE_BYTES..][..SALT_BYTES].try_into().unwrap();
+        let s: Preimage = response[BALANCE_BYTES + SALT_BYTES..].try_into().unwrap();
+        if vk.uov().eval(&s) != tag(&self.c, initial_balance, &salt, &self.ctx_cred, true) {
             return Err(Error::InvalidResponse);
         }
-        Ok(Credential { t: 0, r: self.r, x: initial_balance, is_init: true, s })
+        Ok(Credential { t: 0, r: self.r, x: initial_balance, is_init: true, salt, s })
     }
 }

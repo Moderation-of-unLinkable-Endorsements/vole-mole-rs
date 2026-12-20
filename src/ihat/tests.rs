@@ -25,6 +25,10 @@ use crate::voleith::gf128::{EMBED_BASIS, Wide, mul};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen_test::wasm_bindgen_test as test;
 
+fn issue_response(sk: &IssueKey, request: &[u8], ctx_iss: &Context) -> Result<IssueResponse, Error> {
+    issue::issue_response_with_salt(sk, request, ctx_iss, &filled(0xa0))
+}
+
 struct KatRedemption {
     seed: Seed,
     ctx_red: Context,
@@ -109,7 +113,7 @@ fn generate_kat() -> Value {
         let r = pending_endorsement.r;
         let endorsement =
             pending_endorsement.finalize_issue(sks[issuer].verify_key(), &response).expect("issuance finalizes");
-        assert!(endorsement.r == r && endorsement.s == response);
+        assert!(endorsement.r == r && endorsement.s.as_slice() == &response[SALT_BYTES..]);
 
         let mut seen_nfs = HashSet::new();
         let mut redemptions = vec![];
@@ -125,6 +129,7 @@ fn generate_kat() -> Value {
                 &ctx_iss,
                 &rd.ctx_red,
                 &r,
+                &endorsement.salt,
                 &endorsement.s,
                 issuer,
                 num_anchors,
@@ -161,7 +166,7 @@ fn generate_kat() -> Value {
             Byte strings are hex encoded, and show_index and max_shows are numbers. anchor_sks are the \
             compact issuance keys of the Anchor Set, in order, and issuer is the (zero-based) index of the \
             Anchor that issues the endorsement. The issue request is the bare commitment Com(r), and the Anchor signs \
-            Tag(Com(r), ctx_iss). The endorsement is redeemed once for each entry of redemptions. The redemption \
+            Tag(Com(r), salt, ctx_iss). The endorsement is redeemed once for each entry of redemptions. The redemption \
             witness and proof lengths depend on the number of Anchors.",
         "version": VERSION,
         "voleith_params": params_name::<VoleithParams>(),
@@ -262,7 +267,17 @@ fn redeem_rejects_selector_padding_bits() {
     let endorsement = issue_endorsement(&sks[N - 1]);
     let nf = derive(&endorsement.r, &ctx_red, 0);
     let prove = |pad: bool| {
-        let mut w = redeem::encode_redeem_witness(&ctx_iss, &ctx_red, &endorsement.r, &endorsement.s, N - 1, N, 0, 1);
+        let mut w = redeem::encode_redeem_witness(
+            &ctx_iss,
+            &ctx_red,
+            &endorsement.r,
+            &endorsement.salt,
+            &endorsement.s,
+            N - 1,
+            N,
+            0,
+            1,
+        );
         if pad {
             // The selector's last byte immediately precedes the show index range equality byte.
             w[redeem::redeem_wit_off_eq(N) - 1] |= 1 << N;
@@ -658,8 +673,17 @@ fn redeem_relation_forged_show_index_unsatisfied() {
 
     // Honest witness satisfies all constraints of RedeemRelation.
     let honest_nf = derive(&endorsement.r, &ctx_red, 2);
-    let honest_w =
-        redeem::encode_redeem_witness(&ctx_iss, &ctx_red, &endorsement.r, &endorsement.s, 1, anchors.len(), 2, 3);
+    let honest_w = redeem::encode_redeem_witness(
+        &ctx_iss,
+        &ctx_red,
+        &endorsement.r,
+        &endorsement.salt,
+        &endorsement.s,
+        1,
+        anchors.len(),
+        2,
+        3,
+    );
     let honest_rel = redeem::RedeemRelation(RedeemInstance {
         anchors: &anchors.keys,
         nf: honest_nf,
@@ -672,12 +696,14 @@ fn redeem_relation_forged_show_index_unsatisfied() {
     honest_rel.constraints(&mut q, &chal2);
     assert_eq!(q.unsatisfied, 0);
 
-    // Tag binds its commitment input.
-    let mut bad_w = honest_w.clone();
-    bad_w[redeem::REDEEM_WIT_OFF_C] ^= 1;
-    let mut q = EvalQs::from_bytes(&bad_w);
-    honest_rel.constraints(&mut q, &chal2);
-    assert!(q.unsatisfied > 0, "Tag commitment input flip must fail");
+    // Tag binds both its commitment input and the secret signing salt.
+    for off in [redeem::REDEEM_WIT_OFF_C, redeem::REDEEM_WIT_OFF_SALT] {
+        let mut bad_w = honest_w.clone();
+        bad_w[off] ^= 1;
+        let mut q = EvalQs::from_bytes(&bad_w);
+        honest_rel.constraints(&mut q, &chal2);
+        assert!(q.unsatisfied > 0, "Tag input flip at witness byte {off} must fail");
+    }
 
     // Forged witnesses with show_index >= max_shows (including max_shows = 0 and u16::MAX wraparound)
     // fail RedeemRelation::constraints for every possible eq_byte value.
@@ -687,6 +713,7 @@ fn redeem_relation_forged_show_index_unsatisfied() {
             &ctx_iss,
             &ctx_red,
             &endorsement.r,
+            &endorsement.salt,
             &endorsement.s,
             1,
             anchors.len(),
