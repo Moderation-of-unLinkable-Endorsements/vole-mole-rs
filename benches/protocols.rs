@@ -25,7 +25,7 @@ fn filled<const N: usize>(start: u8) -> [u8; N] {
 }
 
 fn distinct_verify_key(u: usize) -> ihat::VerifyKey {
-    let mut b: [u8; 32] = filled(0x80);
+    let mut b: [u8; ihat::ISSUE_KEY_BYTES] = filled(0x80);
     b[0] = u as u8;
     b[1] = (u >> 8) as u8;
     ihat::VerifyKey::new(ihat::IssueKey::new(&b).verify_key().as_bytes())

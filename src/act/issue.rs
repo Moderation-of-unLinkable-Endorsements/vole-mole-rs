@@ -22,7 +22,7 @@
 //! At spend time, `SpendRelation` treats `is_init` as a secret witness bit spliced into `Tag` and
 //! enforces `is_init * t_j = 0` for all 64 bits of `t`. A client that cheats at issuance by
 //! committing `t != 0` receives a valid signature on `is_init = 1`, which can never pass the spend
-//! circuit (choosing `is_init = 1` fails `is_init * t = 0`; choosing `is_init = 0` fails the UOV
+//! circuit (choosing `is_init = 1` fails `is_init * t = 0`; choosing `is_init = 0` fails the MAYO
 //! signature check on `Tag`). Keeping `is_init` secret preserves unlinkability between first spends
 //! and subsequent change spends.
 
@@ -98,7 +98,7 @@ impl PendingCredential {
         let initial_balance = u64::from_le_bytes(response[..BALANCE_BYTES].try_into().unwrap());
         let salt: Salt = response[BALANCE_BYTES..][..SALT_BYTES].try_into().unwrap();
         let s: Preimage = response[BALANCE_BYTES + SALT_BYTES..].try_into().unwrap();
-        if vk.uov().eval(&s) != tag(&self.c, initial_balance, &salt, &self.ctx_cred, true) {
+        if vk.mayo().eval(&s) != tag(&self.c, initial_balance, &salt, &self.ctx_cred, true) {
             return Err(Error::InvalidResponse);
         }
         Ok(Credential { t: 0, r: self.r, x: initial_balance, is_init: true, salt, s })

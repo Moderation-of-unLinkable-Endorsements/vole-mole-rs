@@ -23,7 +23,7 @@ pub fn verify(vk: &VerifyKey, msg: &[u8], sig: &[u8], challenge_digest: &Challen
     if sig.len() != SIGNATURE_BYTES || u32::try_from(msg.len()).is_err() {
         return Err(Error::InvalidSignature);
     }
-    let vk = vk.uov();
+    let vk = vk.mayo();
     let proof = &sig[SIG_OFF_PROOF..SIG_OFF_REFRESHER];
     let refresher: &Refresher = sig[SIG_OFF_REFRESHER..].try_into().unwrap();
 

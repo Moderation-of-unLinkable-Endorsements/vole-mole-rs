@@ -79,7 +79,7 @@ impl PendingEndorsement {
         }
         let salt: Salt = response[..SALT_BYTES].try_into().unwrap();
         let s: Preimage = response[SALT_BYTES..].try_into().unwrap();
-        if vk.uov().eval(&s) != tag(&self.c, &salt, &self.ctx_iss) {
+        if vk.mayo().eval(&s) != tag(&self.c, &salt, &self.ctx_iss) {
             return Err(Error::InvalidResponse);
         }
         Ok(Endorsement { r: self.r, salt, s })

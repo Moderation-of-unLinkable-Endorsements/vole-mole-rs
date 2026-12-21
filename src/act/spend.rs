@@ -26,7 +26,7 @@ const SPEND_WIT_OFF_C: usize = SPEND_WIT_OFF_X + BALANCE_BYTES;
 const SPEND_WIT_OFF_T_NEXT: usize = SPEND_WIT_OFF_C + COMMITMENT_BYTES;
 const SPEND_WIT_OFF_R_NEXT: usize = SPEND_WIT_OFF_T_NEXT + BALANCE_BYTES;
 const SPEND_WIT_OFF_S: usize = SPEND_WIT_OFF_R_NEXT + R_BYTES;
-const SPEND_WIT_OFF_K1: usize = SPEND_WIT_OFF_S + N;
+const SPEND_WIT_OFF_K1: usize = SPEND_WIT_OFF_S + PREIMAGE_BYTES;
 const SPEND_WIT_OFF_K2: usize = SPEND_WIT_OFF_K1 + BALANCE_BYTES;
 pub(super) const SPEND_WIT_OFF_INIT: usize = SPEND_WIT_OFF_K2 + BALANCE_BYTES;
 pub(super) const SPEND_WIT_OFF_SALT: usize = SPEND_WIT_OFF_INIT + 1;
@@ -83,7 +83,7 @@ fn add_balances<Q: Qs>(
 }
 
 pub(super) struct SpendRelation<'a> {
-    pub(super) vk: &'a uov::PublicKey,
+    pub(super) vk: &'a mayo::PublicKey,
     pub(super) nf: Nullifier,
     pub(super) d: Balance,
     pub(super) c_next: Commitment,
@@ -159,16 +159,12 @@ impl Relation for SpendRelation<'_> {
         let tag_public = tag_state(&[0; COMMITMENT_BYTES], 0, &[0; SALT_BYTES], &self.ctx_cred, false);
         let mut input = qs_input(q, &tag_public, &SPEND_TAG_TO_WIT);
         input[8 * TAG_OFF_INIT] = b_init;
-        let tag_out = KeccakParams::qs_keccak(q, &input, SPEND_WIT_OFF_TAG_STATES, 8 * M);
+        let tag_out = KeccakParams::qs_keccak(q, &input, SPEND_WIT_OFF_TAG_STATES, 8 * TARGET_BYTES);
 
         let l = Combination::new(chal2, &SPEND_COMBINE_DST);
-        let s: [Q::Val<1>; N] = core::array::from_fn(|i| q.witness_byte(SPEND_WIT_OFF_S + i));
+        let s = witness_preimage(q, SPEND_WIT_OFF_S);
         let lp = qs_eval_combined_public_map(q, self.vk, &s, &l);
-        let mut ly = q.val_const::<OUTPUT_DEGREE>(Block::ZERO);
-        for k in 0..M {
-            let byte = qs_byte::<Q, OUTPUT_DEGREE>(q, &tag_out, k);
-            ly = q.val_add(&ly, &q.val_scale(l.coeff(k), &byte));
-        }
+        let ly = qs_combine_target(q, &tag_out, &l);
         let x = q.val_add(&ly, &q.val_lift::<2, OUTPUT_DEGREE>(&lp));
         q.add_constraint::<OUTPUT_DEGREE>(&x);
 
@@ -218,8 +214,8 @@ pub(super) fn encode_spend_witness(st: &SpendState, d: Balance, ctx_cred: &Conte
 
 pub(super) const SPEND_PROOF_BYTES: usize = voleith::proof_bytes::<SpendRelation>(SPEND_WITNESS_BYTES);
 pub const SPEND_REQUEST_BYTES: usize = NF_BYTES + BALANCE_BYTES + COMMITMENT_BYTES + SPEND_PROOF_BYTES;
-pub const SPEND_RESPONSE_BYTES: usize = BALANCE_BYTES + SALT_BYTES + N;
-const _: () = assert!(SPEND_PROOF_BYTES == if KeccakParams::QS_DEGREE == 9 { 17472 } else { 13637 });
+pub const SPEND_RESPONSE_BYTES: usize = BALANCE_BYTES + SALT_BYTES + PREIMAGE_BYTES;
+const _: () = assert!(SPEND_PROOF_BYTES == if KeccakParams::QS_DEGREE == 9 { 19104 } else { 15269 });
 
 const REQ_OFF_D: usize = NF_BYTES;
 const REQ_OFF_C_NEXT: usize = REQ_OFF_D + BALANCE_BYTES;
@@ -270,7 +266,7 @@ impl Credential {
     ) -> Result<(PendingSpend, Vec<u8>), Error> {
         let (c, nf) = commit(self.t, &self.r);
         let expected_tag = tag(&c, self.x, &self.salt, ctx_cred, self.is_init);
-        if !bool::from(vk.uov().eval(&self.s).ct_eq(&expected_tag)) {
+        if !bool::from(vk.mayo().eval(&self.s).ct_eq(&expected_tag)) {
             return Err(Error::WrongModerator);
         }
         let (lo, carry) = self.t.overflowing_add(self.x);
@@ -295,7 +291,7 @@ impl Credential {
         };
         let w = encode_spend_witness(&st, d, ctx_cred);
         let rel =
-            SpendRelation { vk: vk.uov(), nf, d, c_next, ctx_cred: *ctx_cred, challenge_digest: *challenge_digest };
+            SpendRelation { vk: vk.mayo(), nf, d, c_next, ctx_cred: *ctx_cred, challenge_digest: *challenge_digest };
         let proof = voleith::prove(&rel, &w, &rho);
 
         let mut req = Vec::with_capacity(SPEND_REQUEST_BYTES);
@@ -335,11 +331,11 @@ pub fn verify_spend(
     let nf: Nullifier = request[..NF_BYTES].try_into().unwrap();
     let d = u64::from_le_bytes(request[REQ_OFF_D..REQ_OFF_C_NEXT].try_into().unwrap());
     let c_next: Commitment = request[REQ_OFF_C_NEXT..REQ_OFF_PROOF].try_into().unwrap();
-    let rel = SpendRelation { vk: vk.uov(), nf, d, c_next, ctx_cred: *ctx_cred, challenge_digest: *challenge_digest };
+    let rel = SpendRelation { vk: vk.mayo(), nf, d, c_next, ctx_cred: *ctx_cred, challenge_digest: *challenge_digest };
     if !voleith::verify(&rel, &request[REQ_OFF_PROOF..]) {
         return Err(Error::InvalidRequest);
     }
-    let vk_digest = *vk.uov().digest();
+    let vk_digest = *vk.mayo().digest();
     Ok(PendingRefund { nf, d, c_next, vk_digest, ctx_cred: *ctx_cred })
 }
 
@@ -360,7 +356,7 @@ impl PendingRefund {
         refund: Balance,
         rng: &mut (impl CryptoRng + ?Sized),
     ) -> Result<SpendResponse, Error> {
-        if *sk.verify_key().uov().digest() != self.vk_digest {
+        if *sk.verify_key().mayo().digest() != self.vk_digest {
             return Err(Error::WrongModerator);
         }
         let mut salt = [0u8; SALT_BYTES];
@@ -374,7 +370,7 @@ impl PendingRefund {
         refund: Balance,
         salt: &Salt,
     ) -> Result<SpendResponse, Error> {
-        if *sk.verify_key().uov().digest() != self.vk_digest {
+        if *sk.verify_key().mayo().digest() != self.vk_digest {
             return Err(Error::WrongModerator);
         }
         let s = sk
@@ -401,7 +397,7 @@ impl PendingSpend {
         let x = u64::from_le_bytes(response[..BALANCE_BYTES].try_into().unwrap());
         let salt: Salt = response[BALANCE_BYTES..][..SALT_BYTES].try_into().unwrap();
         let s: Preimage = response[BALANCE_BYTES + SALT_BYTES..].try_into().unwrap();
-        if vk.uov().eval(&s) != tag(&self.c, x, &salt, &self.ctx_cred, false) {
+        if vk.mayo().eval(&s) != tag(&self.c, x, &salt, &self.ctx_cred, false) {
             return Err(Error::InvalidResponse);
         }
         Ok(Credential { t: self.t, r: self.r, x, is_init: false, salt, s })

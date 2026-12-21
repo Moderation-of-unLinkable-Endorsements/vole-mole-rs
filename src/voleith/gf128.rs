@@ -98,6 +98,7 @@ const GF8_IN_GF128: [u128; 7] = [
 ];
 
 /// The basis of the embedding of GF(256) (as the AES field) into GF(2^128): x^j ↦ EMBED_BASIS[j].
+#[cfg_attr(not(test), allow(dead_code))]
 pub const EMBED_BASIS: [Block; 8] = {
     let mut out = [Block::ZERO; 8];
     out[0] = Block::from_u128_const(1);
@@ -109,6 +110,7 @@ pub const EMBED_BASIS: [Block; 8] = {
     out
 };
 
+#[cfg_attr(not(test), allow(dead_code))]
 static EMBED8: [Block; 256] = {
     let mut t = [0u128; 256];
     let mut b: usize = 1;
@@ -130,8 +132,88 @@ static EMBED8: [Block; 256] = {
 /// Embed a GF(256) element into GF(2^128).
 ///
 /// This indexes a table with `b`, so `b` must be public.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn embed8(b: u8) -> Block {
     EMBED8[b as usize]
+}
+
+const fn gf256_mul_const(a: u8, b: u8) -> u8 {
+    let mut r = 0u8;
+    let mut a = a;
+    let mut i = 0;
+    while i < 8 {
+        if (b >> i) & 1 == 1 {
+            r ^= a;
+        }
+        a = (a << 1) ^ if a & 0x80 != 0 { 0x1b } else { 0 };
+        i += 1;
+    }
+    r
+}
+
+const fn embed8_u128(b: u8) -> u128 {
+    let mut r = 1 & (b as u128);
+    let mut j = 1;
+    while j < 8 {
+        if (b >> j) & 1 == 1 {
+            r ^= GF8_IN_GF128[j - 1];
+        }
+        j += 1;
+    }
+    r
+}
+
+/// The smallest root of x^4 + x + 1 in GF(256) (AES), which embeds MAYO's GF(16) =
+/// GF(2)[x] / (x^4 + x + 1) into GF(256), and so into GF(2^128).
+const GF16_IN_GF8: u8 = {
+    let mut b = 2u8;
+    loop {
+        let b2 = gf256_mul_const(b, b);
+        if gf256_mul_const(b2, b2) ^ b ^ 1 == 0 {
+            break b;
+        }
+        b += 1;
+    }
+};
+
+/// The basis of the embedding of GF(16) into GF(2^128): x^j ↦ EMBED16_BASIS[j].
+pub const EMBED16_BASIS: [Block; 4] = {
+    let mut out = [Block::ZERO; 4];
+    let mut p = 1u8;
+    let mut j = 0;
+    while j < 4 {
+        out[j] = Block::from_u128_const(embed8_u128(p));
+        p = gf256_mul_const(p, GF16_IN_GF8);
+        j += 1;
+    }
+    out
+};
+
+static EMBED4: [Block; 16] = {
+    let mut out = [Block::ZERO; 16];
+    let mut b = 0;
+    while b < 16 {
+        let mut t = 0u128;
+        let mut j = 0;
+        let mut p = 1u8;
+        while j < 4 {
+            if (b >> j) & 1 == 1 {
+                t ^= embed8_u128(p);
+            }
+            p = gf256_mul_const(p, GF16_IN_GF8);
+            j += 1;
+        }
+        out[b] = Block::from_u128_const(t);
+        b += 1;
+    }
+    out
+};
+
+/// Embed a GF(16) element (the low nibble of `n`) into GF(2^128).
+///
+/// This indexes a table with `n`, so `n` must be public.
+pub fn embed4(n: u8) -> Block {
+    EMBED4[(n & 15) as usize]
 }
 
 /// Powers k^1..k^8 of a hash key.
@@ -256,6 +338,34 @@ mod tests {
             for b in [1u8, 2, 3, 0x53, 0xca, 0xff] {
                 assert_eq!(mul(embed8(a), embed8(b)), embed8(gf256_mul(a, b)));
             }
+        }
+    }
+
+    #[test]
+    fn embed4_is_homomorphic() {
+        // GF(16) = GF(2)[x] / (x^4 + x + 1), as in MAYO.
+        fn gf16_mul(a: u8, b: u8) -> u8 {
+            let mut r = 0u8;
+            for i in 0..4 {
+                if (b >> i) & 1 == 1 {
+                    r ^= a << i;
+                }
+            }
+            for i in (4..8).rev() {
+                if (r >> i) & 1 == 1 {
+                    r ^= 0x13 << (i - 4);
+                }
+            }
+            r
+        }
+        for a in 0..16u8 {
+            for b in 0..16u8 {
+                assert_eq!(mul(embed4(a), embed4(b)), embed4(gf16_mul(a, b)));
+                assert_eq!(embed4(a) ^ embed4(b), embed4(a ^ b));
+            }
+        }
+        for (j, b) in EMBED16_BASIS.iter().enumerate() {
+            assert_eq!(*b, embed4(1 << j));
         }
     }
 

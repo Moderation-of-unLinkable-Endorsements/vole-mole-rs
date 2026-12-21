@@ -21,7 +21,7 @@ use sha2::{Digest, Sha256};
 
 use super::*;
 use crate::kat::*;
-use crate::voleith::gf128::{EMBED_BASIS, Wide, mul};
+use crate::voleith::gf128::{EMBED_BASIS, EMBED16_BASIS, Wide, mul};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen_test::wasm_bindgen_test as test;
 
@@ -611,6 +611,13 @@ impl Qs for EvalQs {
         let mut acc = Wide::from(bits[0]);
         for j in 1..8 {
             acc.add_mul(bits[j], EMBED_BASIS[j]);
+        }
+        acc.reduce()
+    }
+    fn combine4<const D: usize>(&self, bits: &[Block; 4]) -> Block {
+        let mut acc = Wide::from(bits[0]);
+        for j in 1..4 {
+            acc.add_mul(bits[j], EMBED16_BASIS[j]);
         }
         acc.reduce()
     }

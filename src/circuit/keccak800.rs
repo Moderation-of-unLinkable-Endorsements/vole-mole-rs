@@ -381,12 +381,6 @@ fn backward3<Q: Qs>(q: &Q, next: &[Q::Bit<1>], end: usize) -> Vec<Q::Bit<27>> {
     iota_chi_inverse::<Q, 9, 18, 27>(q, &b2, end - 3)
 }
 
-/// Byte k of a committed state, embedded in GF(2^128).
-pub fn qs_byte<Q: Qs, const D: usize>(q: &Q, state: &[Q::Bit<D>], k: usize) -> Q::Val<D> {
-    let bits: [Q::Bit<D>; 8] = core::array::from_fn(|j| state[8 * k + j]);
-    q.combine8::<D>(&bits)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

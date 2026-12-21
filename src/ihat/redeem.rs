@@ -19,7 +19,7 @@ use super::*;
 const REDEEM_WIT_OFF_R: usize = 0;
 pub(super) const REDEEM_WIT_OFF_SHOW_INDEX: usize = REDEEM_WIT_OFF_R + R_BYTES;
 const REDEEM_WIT_OFF_S: usize = REDEEM_WIT_OFF_SHOW_INDEX + SHOW_INDEX_BYTES;
-pub(super) const REDEEM_WIT_OFF_C: usize = REDEEM_WIT_OFF_S + N;
+pub(super) const REDEEM_WIT_OFF_C: usize = REDEEM_WIT_OFF_S + PREIMAGE_BYTES;
 pub(super) const REDEEM_WIT_OFF_SALT: usize = REDEEM_WIT_OFF_C + COMMITMENT_BYTES;
 const REDEEM_WIT_OFF_COM_STATES: usize = REDEEM_WIT_OFF_SALT + SALT_BYTES;
 const REDEEM_WIT_OFF_TAG_STATES: usize = REDEEM_WIT_OFF_COM_STATES + COMMITTED_STATES_BYTES;
@@ -131,7 +131,7 @@ impl Relation for RedeemRelation<'_> {
         }
         let tag_public = tag_state(&[0; COMMITMENT_BYTES], &[0; SALT_BYTES], &x.ctx_iss);
         let tag_in = qs_input(q, &tag_public, &REDEEM_TAG_TO_WIT);
-        let tag_out = KeccakParams::qs_keccak(q, &tag_in, REDEEM_WIT_OFF_TAG_STATES, 8 * M);
+        let tag_out = KeccakParams::qs_keccak(q, &tag_in, REDEEM_WIT_OFF_TAG_STATES, 8 * TARGET_BYTES);
         let der_public = derive_state(&[0; R_BYTES], &x.ctx_red, 0);
         let der_in = qs_input(q, &der_public, &REDEEM_DERIVE_TO_WIT);
         let der_out = KeccakParams::qs_keccak(q, &der_in, REDEEM_WIT_OFF_DERIVE_STATES, 8 * NF_BYTES);
@@ -158,7 +158,7 @@ pub(super) fn encode_redeem_witness(
     let c = commit(r);
     w[REDEEM_WIT_OFF_R..][..R_BYTES].copy_from_slice(r);
     w[REDEEM_WIT_OFF_SHOW_INDEX..][..SHOW_INDEX_BYTES].copy_from_slice(&show_index.to_le_bytes());
-    w[REDEEM_WIT_OFF_S..][..N].copy_from_slice(s);
+    w[REDEEM_WIT_OFF_S..][..PREIMAGE_BYTES].copy_from_slice(s);
     w[REDEEM_WIT_OFF_C..][..COMMITMENT_BYTES].copy_from_slice(&c);
     w[REDEEM_WIT_OFF_SALT..][..SALT_BYTES].copy_from_slice(salt);
     KeccakParams::encode_committed_states(&mut w[REDEEM_WIT_OFF_COM_STATES..], com_state(r));
@@ -180,7 +180,7 @@ pub const fn redeem_request_bytes(num_anchors: usize) -> usize {
     NF_BYTES + redeem_proof_bytes(num_anchors)
 }
 
-const _: () = assert!(redeem_proof_bytes(64) == if KeccakParams::QS_DEGREE == 9 { 16554 } else { 12719 });
+const _: () = assert!(redeem_proof_bytes(64) == if KeccakParams::QS_DEGREE == 9 { 18186 } else { 14351 });
 
 impl Endorsement {
     /// Generate a redemption request for `config` and `show_index`. `challenge_digest` binds the

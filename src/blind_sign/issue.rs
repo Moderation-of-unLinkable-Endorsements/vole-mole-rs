@@ -25,11 +25,11 @@ pub fn issue_request(
 ) -> (PendingBlindSignature, IssueRequest) {
     let mut seed = [0u8; SEED_BYTES];
     rng.fill_bytes(&mut seed);
-    issue_request_with_seed(vk.uov(), msg, &seed)
+    issue_request_with_seed(vk.mayo(), msg, &seed)
 }
 
 pub(super) fn issue_request_with_seed(
-    vk: &uov::PublicKey,
+    vk: &mayo::PublicKey,
     msg: &[u8],
     seed: &Seed,
 ) -> (PendingBlindSignature, IssueRequest) {
@@ -67,7 +67,7 @@ impl PendingBlindSignature {
         response: &[u8],
         challenge_digest: &ChallengeDigest,
     ) -> Result<Vec<u8>, (Self, Error)> {
-        let vk = vk.uov();
+        let vk = vk.mayo();
         let Ok(s): Result<Preimage, _> = response.try_into() else {
             return Err((self, Error::InvalidResponse));
         };

@@ -1,7 +1,14 @@
 # vole-mole
 
-Post-quantum anonymous credentials for MOLE, built from the [UOV] signature
+Post-quantum anonymous credentials for MOLE, built from the [MAYO] signature
 scheme and the VOLE-in-the-Head (VOLEitH) proof system of [FAEST].
+
+> [!NOTE]
+> This is the `poc` branch, a prototype that swaps UOV for MAYO_2 (NIST Round 3)
+> to inform the discussion of whether to make the switch. Unlike MAYO, the linear
+> term Lambda is derived from the public key rather than from the target, since
+> the targets are hidden in zero-knowledge proofs. See `src/mayo` and
+> `src/circuit/mayo.rs`.
 
 - [`ihat`](src/ihat): [VOLE-IHAT], an issuer-hiding anonymous token, used as a
   MOLE Endorsement.
@@ -18,7 +25,7 @@ scheme and the VOLE-in-the-Head (VOLEitH) proof system of [FAEST].
 
 ## Performance
 
-Each protocol uses a 46,591-byte UOV verification key. `Party` is who runs the
+Each protocol uses a 2,928-byte MAYO verification key. `Party` is who runs the
 step, `Sends` is how many bytes that party sends, and `Time` is the step's
 runtime. `N` is the number of Anchors in the Anchor Set during VOLE-IHAT
 redemption. Timings were measured on an Apple M1 Pro with `cargo bench --bench protocols`.
@@ -30,32 +37,32 @@ proof size. VOLE-IHAT and VOLE-ACT use the `Small` Keccak-p[800, 12] circuit.
 
 | Protocol  | Step                      | Party     | Sends   | Time     |
 | --------- | ------------------------- | --------- | ------- | -------- |
-| PoMFRIT   | `issue_request`           | Client    | 45 B    | 0.30 ms  |
-|           | `issue_response`          | Issuer    | 119 B   | 0.014 ms |
-|           | `finalize_issue`          | Client    | 5611 B  | 0.24 ms  |
-|           | `verify`                  | Verifier  | —       | 0.42 ms  |
-| VOLE-IHAT | `issue_request`           | Client    | 32 B    | 617 ns   |
-|           | `issue_response`          | Anchor    | 135 B   | 0.015 ms |
-|           | `finalize_issue`          | Client    | —       | 0.006 ms |
-|           | `redeem_request` (N = 1)  | Client    | 12624 B | 2.76 ms  |
-|           | `redeem_request` (N = 8)  | Client    | 12624 B | 3.77 ms  |
-|           | `redeem_request` (N = 64) | Client    | 12743 B | 12.1 ms  |
-|           | `finalize_redeem` (N = 1) | Moderator | —       | 0.842 ms |
-|           | `finalize_redeem` (N = 8) | Moderator | —       | 1.75 ms  |
-|           | `finalize_redeem` (N = 64)| Moderator | —       | 9.26 ms  |
-| VOLE-ACT  | `issue_request`           | Client    | 32 B    | 600 ns   |
-|           | `issue_response`          | Moderator | 143 B   | 0.015 ms |
-|           | `finalize_issue`          | Client    | —       | 0.006 ms |
-|           | `spend_request`           | Client    | 13701 B | 2.83 ms  |
-|           | `verify_spend`            | Moderator | —       | 0.891 ms |
-|           | `issue_refund`            | Moderator | 143 B   | 0.016 ms |
-|           | `finalize_spend`          | Client    | —       | 0.006 ms |
+| PoMFRIT   | `issue_request`           | Client    | 32 B    | 0.35 ms  |
+|           | `issue_response`          | Issuer    | 215 B   | 0.127 ms |
+|           | `finalize_issue`          | Client    | 7022 B  | 0.24 ms  |
+|           | `verify`                  | Verifier  | —       | 0.37 ms  |
+| VOLE-IHAT | `issue_request`           | Client    | 32 B    | 594 ns   |
+|           | `issue_response`          | Anchor    | 231 B   | 0.126 ms |
+|           | `finalize_issue`          | Client    | —       | 0.062 ms |
+|           | `redeem_request` (N = 1)  | Client    | 14256 B | 2.77 ms  |
+|           | `redeem_request` (N = 8)  | Client    | 14256 B | 3.94 ms  |
+|           | `redeem_request` (N = 64) | Client    | 14375 B | 13.3 ms  |
+|           | `finalize_redeem` (N = 1) | Moderator | —       | 0.801 ms |
+|           | `finalize_redeem` (N = 8) | Moderator | —       | 1.17 ms  |
+|           | `finalize_redeem` (N = 64)| Moderator | —       | 4.27 ms  |
+| VOLE-ACT  | `issue_request`           | Client    | 32 B    | 604 ns   |
+|           | `issue_response`          | Moderator | 239 B   | 0.127 ms |
+|           | `finalize_issue`          | Client    | —       | 0.062 ms |
+|           | `spend_request`           | Client    | 15333 B | 2.94 ms  |
+|           | `verify_spend`            | Moderator | —       | 0.859 ms |
+|           | `issue_refund`            | Moderator | 239 B   | 0.128 ms |
+|           | `finalize_spend`          | Client    | —       | 0.062 ms |
 
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE).
 
-[UOV]: https://csrc.nist.gov/csrc/media/Projects/pqc-dig-sig/documents/UOV_Specification_R3.pdf
+[MAYO]: https://pqmayo.org/assets/specs/mayo-round3.pdf
 [FAEST]: https://faest.info
 [PoMFRIT]: https://ia.cr/2026/109
 [VOLE-IHAT]: https://moderation-of-unlinkable-endorsements.github.io/internet-drafts/draft-authors-mole-vole-ihat.html

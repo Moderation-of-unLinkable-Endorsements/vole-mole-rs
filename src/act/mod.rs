@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! VOLE-ACT: An Anonymous Credit Token (ACT) from VOLE-in-the-Head and UOV.
+//! VOLE-ACT: An Anonymous Credit Token (ACT) from VOLE-in-the-Head and MAYO.
 //!
 //! The Moderator chooses the entire initial state of an ACT: the Client's starting balance.
 //! This lets the Client obtain a credential without an issuance proof. Hiding any part of the
@@ -90,17 +90,16 @@ pub use issue::{ISSUE_REQUEST_BYTES, issue_request, issue_response};
 pub use spend::{SPEND_REQUEST_BYTES, SPEND_RESPONSE_BYTES, verify_spend};
 
 use crate::circuit::keccak800::{
-    self, InputMap, Params, State, init_state, init_state_with_fixed, input_map, qs_byte, qs_input,
+    self, InputMap, Params, State, init_state, init_state_with_fixed, input_map, qs_input,
 };
-use crate::circuit::uov::{Combination, qs_eval_combined_public_map};
+use crate::circuit::mayo::{Combination, qs_combine_target, qs_eval_combined_public_map, witness_preimage};
 use crate::circuit::{add_bit_constraints, add_output_constraints};
 use crate::dst::act::{
     COM as COM_DST, ISSUE_SEED as ISSUE_SEED_DST, SPEND_COMBINE as SPEND_COMBINE_DST, SPEND_PROOF as SPEND_PROOF_DST,
     SPEND_SEED as SPEND_SEED_DST, TAG as TAG_DST,
 };
 use crate::dst::{Dst, Hash};
-use crate::uov::{self, M, N, Preimage};
-use crate::voleith::block::Block;
+use crate::mayo::{self, PREIMAGE_BYTES, Preimage, TARGET_BYTES};
 use crate::voleith::hash::Shake128;
 use crate::voleith::params::QS_CHALLENGE_BYTES;
 use crate::voleith::qs::Qs;
@@ -137,11 +136,11 @@ type Seed = [u8; SEED_BYTES];
 type Commitment = [u8; COMMITMENT_BYTES];
 type Salt = [u8; SALT_BYTES];
 /// Length of an issue response.
-pub const ISSUE_RESPONSE_BYTES: usize = BALANCE_BYTES + SALT_BYTES + N;
+pub const ISSUE_RESPONSE_BYTES: usize = BALANCE_BYTES + SALT_BYTES + PREIMAGE_BYTES;
 pub type IssueResponse = [u8; ISSUE_RESPONSE_BYTES];
 pub type SpendResponse = [u8; SPEND_RESPONSE_BYTES];
 /// Length of a serialized [`Credential`].
-pub const CREDENTIAL_BYTES: usize = BALANCE_BYTES + R_BYTES + BALANCE_BYTES + 1 + SALT_BYTES + N;
+pub const CREDENTIAL_BYTES: usize = BALANCE_BYTES + R_BYTES + BALANCE_BYTES + 1 + SALT_BYTES + PREIMAGE_BYTES;
 /// Length of a serialized [`PendingCredential`].
 pub const PENDING_CREDENTIAL_BYTES: usize = R_BYTES;
 /// Length of a serialized [`PendingSpend`].
@@ -236,15 +235,15 @@ fn commit(t: Balance, r: &Opening) -> (Commitment, Nullifier) {
     )
 }
 
-/// The UOV target for a credential, a prefix of Keccak-p[800, 12] applied to the encoded inputs:
+/// The MAYO target for a credential, a prefix of Keccak-p[800, 12] applied to the encoded inputs:
 ///
 /// - `c`: The credential commitment.
 /// - `x`: The initial balance at issuance or the refund for a change credential.
 /// - `salt`: A fresh signing salt that.
 /// - `ctx_cred`: The credential context to which the signature binds the credential.
 /// - `is_init`: `true` for the initial issuance and `false` for re-issuance after a spend.
-fn tag(c: &Commitment, x: Balance, salt: &Salt, ctx_cred: &Context, is_init: bool) -> uov::Target {
-    keccak800::keccak_p800(tag_state(c, x, salt, ctx_cred, is_init))[..M].try_into().unwrap()
+fn tag(c: &Commitment, x: Balance, salt: &Salt, ctx_cred: &Context, is_init: bool) -> mayo::Target {
+    keccak800::keccak_p800(tag_state(c, x, salt, ctx_cred, is_init))[..TARGET_BYTES].try_into().unwrap()
 }
 
 // Credentials.
@@ -333,7 +332,7 @@ pub struct PendingRefund {
     nf: Nullifier,
     d: Balance,
     c_next: Commitment,
-    vk_digest: [u8; uov::PUBLIC_KEY_DIGEST_BYTES],
+    vk_digest: [u8; mayo::PUBLIC_KEY_DIGEST_BYTES],
     ctx_cred: Context,
 }
 
@@ -379,7 +378,7 @@ impl Credential {
 
     /// Deserialize a credential previously produced by [`Credential::to_bytes`].
     ///
-    /// This does not verify the credential's UOV signature against a Moderator verification key;
+    /// This does not verify the credential's MAYO signature against a Moderator verification key;
     /// only deserialize bytes from trusted, authenticated local storage.
     ///
     /// Returns [`Error::InvalidEncoding`] if `bytes.len() != CREDENTIAL_BYTES`, if the encoded

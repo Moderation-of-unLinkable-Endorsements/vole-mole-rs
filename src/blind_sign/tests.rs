@@ -40,7 +40,7 @@ fn other_key_pair() -> &'static IssueKey {
 
 fn sign(sk: &IssueKey, msg: &[u8], seed: &Seed) -> Vec<u8> {
     let vk = sk.verify_key();
-    let (pending, request) = issue_request_with_seed(vk.uov(), msg, seed);
+    let (pending, request) = issue_request_with_seed(vk.mayo(), msg, seed);
     let response = issue_response(sk, &request).unwrap();
     pending.finalize_issue(vk, &response, &CD).unwrap()
 }
@@ -48,9 +48,9 @@ fn sign(sk: &IssueKey, msg: &[u8], seed: &Seed) -> Vec<u8> {
 #[test]
 fn issue_response_is_preimage_of_request() {
     let sk = key_pair();
-    let t = [0x70; M];
+    let t = [0x70; TARGET_BYTES];
     let s = issue_response(sk, &t).unwrap();
-    assert_eq!(sk.verify_key().uov().eval(&s), t);
+    assert_eq!(sk.verify_key().mayo().eval(&s), t);
 }
 
 #[test]
@@ -78,7 +78,7 @@ fn random_seed() {
 
 #[test]
 fn issue_request_is_deterministic() {
-    let vk = key_pair().verify_key().uov();
+    let vk = key_pair().verify_key().mayo();
     let (_, request1) = issue_request_with_seed(vk, MSG, &SEED);
     let (_, request2) = issue_request_with_seed(vk, MSG, &SEED);
     assert_eq!(request1, request2);
@@ -86,7 +86,7 @@ fn issue_request_is_deterministic() {
     for (vk, msg, seed) in [
         (vk, MSG, [0x81; SEED_BYTES]),
         (vk, &b"another message"[..], SEED),
-        (other_key_pair().verify_key().uov(), MSG, SEED),
+        (other_key_pair().verify_key().mayo(), MSG, SEED),
     ] {
         assert_ne!(request1, issue_request_with_seed(vk, msg, &seed).1);
     }
@@ -128,7 +128,7 @@ fn rejects_wrong_length() {
     let mut long = sig.clone();
     long.push(0);
     assert_eq!(verify(vk, MSG, &long, &CD), Err(Error::InvalidSignature));
-    assert_eq!(issue_response(sk, &[0; M - 1]), Err(Error::InvalidRequest));
+    assert_eq!(issue_response(sk, &[0; TARGET_BYTES - 1]), Err(Error::InvalidRequest));
 }
 
 /// Flipping a bit in any field of the signature invalidates it.
@@ -144,7 +144,7 @@ fn rejects_tampered_signature() {
         ("vole_commitment_cmult", p.off_cmult),
         ("vole_check_proof", p.off_vole_check),
         ("correction of r", p.off_correction),
-        ("correction of s", p.off_correction + M),
+        ("correction of s", p.off_correction + TARGET_BYTES),
         ("qs_proof", p.off_qs_proof),
         ("veccom_open", p.off_open),
         ("delta", p.off_delta),
@@ -168,12 +168,12 @@ fn rejects_tampered_signature() {
 fn rejects_invalid_response() {
     let sk = key_pair();
     let vk = sk.verify_key();
-    let (pending, request) = issue_request_with_seed(vk.uov(), MSG, &SEED);
+    let (pending, request) = issue_request_with_seed(vk.mayo(), MSG, &SEED);
     let mut other = request;
     other[0] ^= 1;
     let (pending, err) = pending.finalize_issue(vk, &issue_response(sk, &other).unwrap(), &CD).unwrap_err();
     assert_eq!(err, Error::InvalidResponse);
-    let (pending, err) = pending.finalize_issue(vk, &[0; N - 1], &CD).unwrap_err();
+    let (pending, err) = pending.finalize_issue(vk, &[0; PREIMAGE_BYTES - 1], &CD).unwrap_err();
     assert_eq!(err, Error::InvalidResponse);
     let response = issue_response(sk, &request).unwrap();
     let (pending, err) = pending.finalize_issue(other_key_pair().verify_key(), &response, &CD).unwrap_err();
@@ -186,10 +186,10 @@ fn rejects_invalid_response() {
 fn serialization_roundtrip() {
     let sk = key_pair();
     let vk = sk.verify_key();
-    let (pending, request) = issue_request_with_seed(vk.uov(), MSG, &SEED);
+    let (pending, request) = issue_request_with_seed(vk.mayo(), MSG, &SEED);
     let pending_bytes = pending.to_bytes();
     assert_eq!(pending_bytes.len(), PENDING_PREFIX_BYTES + MSG.len());
-    assert_eq!(&pending_bytes[SEED_BYTES..PENDING_PREFIX_BYTES], vk.uov().digest());
+    assert_eq!(&pending_bytes[SEED_BYTES..PENDING_PREFIX_BYTES], vk.mayo().digest());
     let pending = PendingBlindSignature::from_bytes(&pending_bytes).unwrap();
     assert_eq!(pending.to_bytes(), pending_bytes);
     assert_eq!(
@@ -208,7 +208,7 @@ fn serialization_roundtrip() {
 fn restored_pending_signature_can_retry_after_wrong_key() {
     let sk = key_pair();
     let vk = sk.verify_key();
-    let (pending, request) = issue_request_with_seed(vk.uov(), MSG, &SEED);
+    let (pending, request) = issue_request_with_seed(vk.mayo(), MSG, &SEED);
     let response = issue_response(sk, &request).unwrap();
     let pending = PendingBlindSignature::from_bytes(&pending.to_bytes()).unwrap();
 
@@ -231,7 +231,7 @@ fn first_part_depends_on_seed() {
         (p.off_corrections, p.off_vole_check - p.off_corrections),
         (p.off_iv_pre, 16),
         // The correction of r, which is part of pi1 because it's hashed into h.
-        (p.off_correction, M),
+        (p.off_correction, TARGET_BYTES),
     ] {
         assert_ne!(sig1[start..start + len], sig2[start..start + len]);
     }
@@ -250,7 +250,7 @@ fn proof_layout() {
     // One QuickSilver mask for degree 2, plus 4 for the VOLE check.
     assert_eq!(p.n_mask(), 5);
     assert_eq!(p.off_open - p.off_qs_proof, 16);
-    assert_eq!(PROOF_BYTES, 5579);
+    assert_eq!(PROOF_BYTES, 6990);
 }
 
 struct KatCase {
@@ -290,8 +290,8 @@ fn generate_kat() -> Value {
         .map(|(i, kat)| {
             let sk = IssueKey::new(&kat.issuer_sk);
             let vk = sk.verify_key();
-            let (pending, request) = issue_request_with_seed(vk.uov(), &kat.msg, &kat.seed);
-            let st = sign_start(vk.uov(), &kat.msg, &kat.seed);
+            let (pending, request) = issue_request_with_seed(vk.mayo(), &kat.msg, &kat.seed);
+            let st = sign_start(vk.mayo(), &kat.msg, &kat.seed);
             let response = issue_response(&sk, &request).unwrap();
             let sig = pending
                 .finalize_issue(vk, &response, &kat.challenge_digest)

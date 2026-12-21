@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Post-quantum anonymous credentials from the [UOV] signature scheme and the VOLE-in-the-Head
+//! Post-quantum anonymous credentials from the [MAYO] signature scheme and the VOLE-in-the-Head
 //! (VOLEitH) proof system of [FAEST].
 //!
 //! - [`ihat`]: [VOLE-IHAT], an issuer-hiding anonymous token. Like a blind signature, except that
@@ -29,7 +29,7 @@
 //! Integers in messages, serialized state, and hash inputs are encoded in little-endian, and bit
 //! `j` of byte `k` of a witness is witness bit `8 * k + j`.
 //!
-//! [UOV]: https://csrc.nist.gov/csrc/media/Projects/pqc-dig-sig/documents/UOV_Specification_R3.pdf
+//! [MAYO]: https://pqmayo.org/assets/specs/mayo-round3.pdf
 //! [FAEST]: https://faest.info
 //! [PoMFRIT]: https://ia.cr/2026/109
 //! [VOLE-IHAT]: https://moderation-of-unlinkable-endorsements.github.io/internet-drafts/draft-authors-mole-vole-ihat.html
@@ -47,7 +47,7 @@ pub mod ihat;
 #[cfg(test)]
 mod kat;
 mod keypair;
-pub(crate) mod uov;
+pub(crate) mod mayo;
 pub(crate) mod voleith;
 
 pub(crate) fn read_array<const K: usize>(bytes: &mut &[u8]) -> [u8; K] {

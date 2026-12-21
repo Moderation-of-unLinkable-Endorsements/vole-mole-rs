@@ -19,7 +19,8 @@ use sha2::{Digest, Sha256};
 
 use super::*;
 use crate::kat::*;
-use crate::voleith::gf128::{EMBED_BASIS, Wide, mul};
+use crate::voleith::block::Block;
+use crate::voleith::gf128::{EMBED_BASIS, EMBED16_BASIS, Wide, mul};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen_test::wasm_bindgen_test as test;
 
@@ -684,6 +685,13 @@ impl Qs for EvalQs {
         }
         acc.reduce()
     }
+    fn combine4<const D: usize>(&self, bits: &[Block; 4]) -> Block {
+        let mut acc = Wide::from(bits[0]);
+        for j in 1..4 {
+            acc.add_mul(bits[j], EMBED16_BASIS[j]);
+        }
+        acc.reduce()
+    }
     fn add_constraint<const D: usize>(&mut self, x: &Block) {
         assert!(D <= spend::SpendRelation::QS_DEGREE);
         if !x.is_zero() {
@@ -713,7 +721,8 @@ fn proof_free_issue_soundness() {
         let s: Preimage = resp[BALANCE_BYTES + SALT_BYTES..].try_into().unwrap();
         let t_next = bad_t + 10 - 1;
         let (c_next, _) = commit(t_next, &r_next);
-        let rel = spend::SpendRelation { vk: vk.uov(), nf: nf_bad, d: 1, c_next, ctx_cred: ctx1, challenge_digest: cd };
+        let rel =
+            spend::SpendRelation { vk: vk.mayo(), nf: nf_bad, d: 1, c_next, ctx_cred: ctx1, challenge_digest: cd };
         for claimed_init in [true, false] {
             let st = spend::SpendState { t: bad_t, r, x: 10, is_init: claimed_init, salt, s, t_next, r_next };
             let w = spend::encode_spend_witness(&st, 1, &ctx1);
@@ -729,7 +738,7 @@ fn proof_free_issue_soundness() {
     let salt: Salt = filled(0xa0);
     let s: Preimage = resp[BALANCE_BYTES + SALT_BYTES..].try_into().unwrap();
     let (c_next, _) = commit(9, &r_next);
-    let rel_wrong_ctx = spend::SpendRelation { vk: vk.uov(), nf, d: 1, c_next, ctx_cred: ctx2, challenge_digest: cd };
+    let rel_wrong_ctx = spend::SpendRelation { vk: vk.mayo(), nf, d: 1, c_next, ctx_cred: ctx2, challenge_digest: cd };
     for claimed_init in [true, false] {
         let st = spend::SpendState { t: 0, r, x: 10, is_init: claimed_init, salt, s, t_next: 9, r_next };
         let w = spend::encode_spend_witness(&st, 1, &ctx2);
@@ -740,7 +749,7 @@ fn proof_free_issue_soundness() {
 
     // 3. Honest initial credential satisfies SpendRelation; flipping padding bit 7, using a
     //    non-binary b_init, or claiming a mismatched squeezed nullifier fails.
-    let rel_ok = spend::SpendRelation { vk: vk.uov(), nf, d: 1, c_next, ctx_cred: ctx1, challenge_digest: cd };
+    let rel_ok = spend::SpendRelation { vk: vk.mayo(), nf, d: 1, c_next, ctx_cred: ctx1, challenge_digest: cd };
     let st_ok = spend::SpendState { t: 0, r, x: 10, is_init: true, salt, s, t_next: 9, r_next };
     let w_ok = spend::encode_spend_witness(&st_ok, 1, &ctx1);
     let mut q = EvalQs::from_bytes(&w_ok);
@@ -751,7 +760,7 @@ fn proof_free_issue_soundness() {
         let mut bad_nf = nf;
         bad_nf[pos] ^= 1;
         let rel_bad_nf =
-            spend::SpendRelation { vk: vk.uov(), nf: bad_nf, d: 1, c_next, ctx_cred: ctx1, challenge_digest: cd };
+            spend::SpendRelation { vk: vk.mayo(), nf: bad_nf, d: 1, c_next, ctx_cred: ctx1, challenge_digest: cd };
         let mut q = EvalQs::from_bytes(&w_ok);
         rel_bad_nf.constraints(&mut q, &chal2);
         assert!(q.unsatisfied > 0, "mismatched squeezed nullifier byte {pos} must fail");

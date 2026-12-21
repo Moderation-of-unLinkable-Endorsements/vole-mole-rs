@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The key types of each protocol, which wrap UOV keys so that a key can only be used with one
+//! The key types of each protocol, which wrap MAYO keys so that a key can only be used with one
 //! protocol.
 
 /// Define `ISSUE_KEY_BYTES`, `VERIFY_KEY_BYTES`, `IssueKey` and `VerifyKey` for a protocol whose
@@ -20,9 +20,9 @@
 macro_rules! define_keypair {
     ($holder:literal) => {
         /// Length of an encoded issuance key.
-        pub const ISSUE_KEY_BYTES: usize = $crate::uov::SECRET_KEY_BYTES;
+        pub const ISSUE_KEY_BYTES: usize = $crate::mayo::SECRET_KEY_BYTES;
         /// Length of an encoded verification key.
-        pub const VERIFY_KEY_BYTES: usize = $crate::uov::PUBLIC_KEY_BYTES;
+        pub const VERIFY_KEY_BYTES: usize = $crate::mayo::PUBLIC_KEY_BYTES;
 
         #[doc = concat!($holder, "'s secret issuance key, alongside its verification key.")]
         ///
@@ -33,14 +33,14 @@ macro_rules! define_keypair {
         ///
         /// Use different keys for different deployments.
         pub struct IssueKey {
-            sk: $crate::uov::SecretKey,
+            sk: $crate::mayo::SecretKey,
             pk: VerifyKey,
         }
 
         impl IssueKey {
             /// Expand the key pair from the encoded issuance key.
             pub fn new(bytes: &[u8; ISSUE_KEY_BYTES]) -> Self {
-                let (sk, pk) = $crate::uov::key_pair(bytes);
+                let (sk, pk) = $crate::mayo::key_pair(bytes);
                 Self { sk, pk: VerifyKey(pk) }
             }
 
@@ -62,8 +62,8 @@ macro_rules! define_keypair {
 
             pub(crate) fn derive_preimage(
                 &self,
-                target: &$crate::uov::Target,
-            ) -> Result<$crate::uov::Preimage, $crate::uov::Error> {
+                target: &$crate::mayo::Target,
+            ) -> Result<$crate::mayo::Preimage, $crate::mayo::Error> {
                 self.sk.derive_preimage(&self.pk.0, target)
             }
         }
@@ -74,12 +74,12 @@ macro_rules! define_keypair {
             }
         }
 
-        #[doc = concat!($holder, "'s verification key. This is the UOV public key.")]
+        #[doc = concat!($holder, "'s verification key. This is the MAYO public key.")]
         ///
-        /// The encoded verification key is [`VERIFY_KEY_BYTES`] (46,591) bytes. Before it can be
+        /// The encoded verification key is [`VERIFY_KEY_BYTES`] (2,928) bytes. Before it can be
         /// used, it must be expanded with [`VerifyKey::new`], which is relatively expensive, so
         /// cache the expanded key across requests rather than expanding it per request.
-        pub struct VerifyKey($crate::uov::PublicKey);
+        pub struct VerifyKey($crate::mayo::PublicKey);
 
         impl core::fmt::Debug for VerifyKey {
             fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -107,7 +107,7 @@ macro_rules! define_keypair {
             /// Key expansion is relatively expensive; callers should cache the expanded
             /// [`VerifyKey`] and reuse it across requests rather than expanding per request.
             pub fn new(bytes: &[u8; VERIFY_KEY_BYTES]) -> Self {
-                Self($crate::uov::PublicKey::new(bytes))
+                Self($crate::mayo::PublicKey::new(bytes))
             }
 
             /// The encoded verification key.
@@ -115,7 +115,7 @@ macro_rules! define_keypair {
                 self.0.bytes()
             }
 
-            pub(crate) fn uov(&self) -> &$crate::uov::PublicKey {
+            pub(crate) fn mayo(&self) -> &$crate::mayo::PublicKey {
                 &self.0
             }
         }

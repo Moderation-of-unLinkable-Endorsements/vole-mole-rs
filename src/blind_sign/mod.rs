@@ -16,7 +16,7 @@
 //!
 //! A Client obtains a signature on a message from an Issuer, without the Issuer learning the
 //! message or the signature. Anyone can then verify the signature with the Issuer's public key.
-//! Unforgeability relies on the one-more preimage resistance of UOV.
+//! Unforgeability relies on the one-more preimage resistance of MAYO.
 //!
 //! This is the optimized signature of Algorithm 2 of the paper [PoMFRIT], which avoids evaluating
 //! the commitment in the VOLEitH circuit.
@@ -62,15 +62,13 @@ pub use issue::{issue_request, issue_response};
 pub use verify::verify;
 
 use crate::circuit::add_bit_constraints;
-use crate::circuit::uov::{Combination, qs_eval_combined_public_map};
+use crate::circuit::mayo::{Combination, qs_combine_target, qs_eval_combined_public_map, witness_preimage};
 use crate::dst::blind_sign::{
     COMBINE as COMBINE_DST, PROOF as PROOF_DST, REFRESHER as REFRESHER_DST, SEED as SEED_DST, TARGET as TARGET_DST,
 };
 use crate::dst::{Dst, Hash};
+use crate::mayo::{self, PREIMAGE_BYTES, Preimage, TARGET_BYTES, Target};
 use crate::read_array;
-use crate::uov::{self, M, N, Preimage, Target};
-use crate::voleith::block::Block;
-use crate::voleith::gf128::{Wide, embed8};
 use crate::voleith::hash::Shake128;
 use crate::voleith::params::{Layout, QS_CHALLENGE_BYTES};
 use crate::voleith::qs::Qs;
@@ -80,12 +78,12 @@ use rand_core::CryptoRng;
 crate::keypair::define_keypair!("An Issuer");
 
 pub const VERSION: u8 = 0;
-pub const ISSUE_REQUEST_BYTES: usize = M;
-pub const ISSUE_RESPONSE_BYTES: usize = N;
+pub const ISSUE_REQUEST_BYTES: usize = TARGET_BYTES;
+pub const ISSUE_RESPONSE_BYTES: usize = PREIMAGE_BYTES;
 pub const CHALLENGE_DIGEST_BYTES: usize = 32;
 const REFRESHER_BYTES: usize = 32;
 const SEED_BYTES: usize = 32;
-const PENDING_PREFIX_BYTES: usize = SEED_BYTES + uov::PUBLIC_KEY_DIGEST_BYTES;
+const PENDING_PREFIX_BYTES: usize = SEED_BYTES + mayo::PUBLIC_KEY_DIGEST_BYTES;
 
 pub type IssueRequest = [u8; ISSUE_REQUEST_BYTES];
 pub type IssueResponse = [u8; ISSUE_RESPONSE_BYTES];
@@ -119,21 +117,21 @@ impl std::error::Error for Error {}
 
 // The PoMFRIT relation (Algorithm 2):
 //
-//   Instance: h (UOV target), P (UOV public key)
-//   Witness:  r (target mask), s (UOV preimage)
+//   Instance: h (MAYO target), P (MAYO public map, including the linear term)
+//   Witness:  r (target mask), s (MAYO preimage)
 //   Constraint: P(s) = h + r
 //
-// We evaluate P directly on the committed GF(256) elements of s. Rather than checking each of the
+// We evaluate P directly on the committed GF(16) elements of s. Rather than checking each of the
 // M components, we check a random linear combination l of them, with coefficients in GF(2^128)
-// derived from the QuickSilver challenge (Section 8). Since P is quadratic, this constraint has
+// derived from the QuickSilver challenge (see `circuit::mayo`). Since P is quadratic, this constraint has
 // degree 2. We also check that each bit of the witness is a bit.
 
 const WIT_OFF_R: usize = 0;
-const WIT_OFF_S: usize = WIT_OFF_R + M;
-const WITNESS_BYTES: usize = WIT_OFF_S + N;
+const WIT_OFF_S: usize = WIT_OFF_R + TARGET_BYTES;
+const WITNESS_BYTES: usize = WIT_OFF_S + PREIMAGE_BYTES;
 
 struct SigRelation<'a> {
-    vk: &'a uov::PublicKey,
+    vk: &'a mayo::PublicKey,
     h: Target,
     challenge_digest: ChallengeDigest,
 }
@@ -156,7 +154,7 @@ impl Relation for SigRelation<'_> {
     // correction is hashed into the target h, which fixes r before h is known. The signature s
     // is a preimage of h + r, so it's only known after VOLE generation and the Issuer's response.
     fn witness_prefix_bytes(&self) -> usize {
-        M
+        TARGET_BYTES
     }
 
     fn hash_instance(&self, h: &mut Shake128) {
@@ -168,16 +166,11 @@ impl Relation for SigRelation<'_> {
 
         // l(P(s)) + l(h) + l(r) = 0.
         let l = Combination::new(chal2, &COMBINE_DST);
-        let s: [Q::Val<1>; N] = core::array::from_fn(|i| q.witness_byte(WIT_OFF_S + i));
+        let s = witness_preimage(q, WIT_OFF_S);
         let lp = qs_eval_combined_public_map(q, self.vk, &s, &l);
-        let mut lr = q.val_const::<1>(Block::ZERO);
-        let mut lh = Wide::zero();
-        for k in 0..M {
-            let r_k = q.witness_byte(WIT_OFF_R + k);
-            lr = q.val_add(&lr, &q.val_scale(l.coeff(k), &r_k));
-            lh.add_mul(l.coeff(k), embed8(self.h[k]));
-        }
-        let lrh = q.val_add(&lr, &q.val_const::<1>(lh.reduce()));
+        let r: Vec<_> = (0..8 * TARGET_BYTES).map(|i| q.witness_bit(8 * WIT_OFF_R + i)).collect();
+        let lr = qs_combine_target(q, &r, &l);
+        let lrh = q.val_add(&lr, &q.val_const::<1>(l.combine_target(&self.h)));
         let x = q.val_add(&lp, &q.val_lift::<1, 2>(&lrh));
         q.add_constraint::<2>(&x);
     }
@@ -193,7 +186,7 @@ const DELAYED: Binding<'static, SigRelation<'static>> =
 const SIG_OFF_PROOF: usize = 0;
 const SIG_OFF_REFRESHER: usize = SIG_OFF_PROOF + PROOF_BYTES;
 pub const SIGNATURE_BYTES: usize = SIG_OFF_REFRESHER + REFRESHER_BYTES;
-const _: () = assert!(SIGNATURE_BYTES == 5611);
+const _: () = assert!(SIGNATURE_BYTES == 7022);
 
 /// Appendix D.3: rand_com = H(rand)
 fn commit_to_refresher(refresher: &Refresher) -> Refresher {
@@ -207,10 +200,10 @@ fn commit_to_refresher(refresher: &Refresher) -> Refresher {
 ///
 /// Unlike the paper, the Client samples r for the instance P(s) = h + r rather than borrowing it
 /// from the VOLE generator. This simplifies PoMFRIT by not treating the borrowed VOLEs as a special
-/// case, at the cost of sending M additional corrections in the proof. On the other hand, the
+/// case, at the cost of sending TARGET_BYTES additional corrections in the proof. On the other hand, the
 /// additional corrections must be bound to h, or the Client could easily forge many signatures for
 /// the same target.
-fn hash_to_target(vk: &uov::PublicKey, vole_gen_digest: &VoleGenDigest, msg: &[u8]) -> Target {
+fn hash_to_target(vk: &mayo::PublicKey, vole_gen_digest: &VoleGenDigest, msg: &[u8]) -> Target {
     let mut h = Hash::new(&TARGET_DST);
     h.update(vk.digest()).update(vole_gen_digest).update_var(msg);
     h.finalize()
@@ -226,13 +219,13 @@ struct SigState {
 }
 
 /// Algorithm 2, Sig1(), up to the masking of the target.
-fn sign_start(vk: &uov::PublicKey, msg: &[u8], seed: &Seed) -> SigState {
+fn sign_start(vk: &mayo::PublicKey, msg: &[u8], seed: &Seed) -> SigState {
     // Expand the seed into the prover seed (rho), the refresher, and the target mask (r). vk and
     // msg are absorbed, too: the VOLE commitment depends only on (r, rho), so the same seed for
     // another message or key would otherwise reuse it.
     let mut rho: ProveSeed = [0; PROVE_SEED_BYTES];
     let mut refresher: Refresher = [0; REFRESHER_BYTES];
-    let mut r: Target = [0; M];
+    let mut r: Target = [0; TARGET_BYTES];
     let mut x = Hash::new(&SEED_DST);
     x.update(seed).update(vk.digest()).update_var(msg);
     let mut x = x.xof();
@@ -256,7 +249,7 @@ fn sign_start(vk: &uov::PublicKey, msg: &[u8], seed: &Seed) -> SigState {
 /// signature more than once.
 pub struct PendingBlindSignature {
     seed: Seed,
-    vk_digest: [u8; uov::PUBLIC_KEY_DIGEST_BYTES],
+    vk_digest: [u8; mayo::PUBLIC_KEY_DIGEST_BYTES],
     msg: Vec<u8>,
     /// The first step of signing. This state is large, so don't serialize it and instead re-compute
     /// it from the seed and message.

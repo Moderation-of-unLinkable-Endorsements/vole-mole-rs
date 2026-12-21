@@ -22,7 +22,7 @@
 //! degrees (or exceed the input degree, for lifts).
 
 use crate::voleith::block::Block;
-use crate::voleith::gf128::{EMBED_BASIS, HashKey, Hasher, Wide, mul};
+use crate::voleith::gf128::{EMBED_BASIS, EMBED16_BASIS, HashKey, Hasher, Wide, mul};
 use crate::voleith::params::MAX_QS_DEGREE;
 
 pub trait Qs {
@@ -58,15 +58,27 @@ pub trait Qs {
     fn val_scale<const D: usize>(&self, c: Block, a: &Self::Val<D>) -> Self::Val<D>;
 
     /// Combine 8 bits into an element of the GF(256) subfield, bit j being the coefficient of x^j.
+    // The protocols use GF(16) since MAYO; GF(256) remains for the VOLEitH tests.
+    #[cfg_attr(not(test), allow(dead_code))]
     fn combine8<const D: usize>(&self, bits: &[Self::Bit<D>; 8]) -> Self::Val<D>;
+
+    /// Combine 4 bits into an element of the GF(16) subfield, bit j being the coefficient of x^j.
+    fn combine4<const D: usize>(&self, bits: &[Self::Bit<D>; 4]) -> Self::Val<D>;
 
     /// Add the constraint x = 0.
     fn add_constraint<const D: usize>(&mut self, x: &Self::Val<D>);
 
     /// Load witness bits 8i..8i+8 and combine them.
+    #[cfg_attr(not(test), allow(dead_code))]
     fn witness_byte(&self, i: usize) -> Self::Val<1> {
         let bits: [Self::Bit<1>; 8] = core::array::from_fn(|j| self.witness_bit(8 * i + j));
         self.combine8(&bits)
+    }
+
+    /// Load witness bits 4i..4i+4 (nibble i, low nibble first) and combine them.
+    fn witness_nibble(&self, i: usize) -> Self::Val<1> {
+        let bits: [Self::Bit<1>; 4] = core::array::from_fn(|j| self.witness_bit(4 * i + j));
+        self.combine4(&bits)
     }
 
     /// Add the constraint x (x + 1) = 0.
@@ -364,6 +376,22 @@ impl Qs for Prover<'_> {
     }
 
     #[inline(always)]
+    fn combine4<const D: usize>(&self, bits: &[PBit<D>; 4]) -> PVal<D> {
+        let c = core::array::from_fn(|i| {
+            let mut acc = Wide::from(bits[0].mac[i]);
+            for j in 1..4 {
+                acc.add_mul(bits[j].mac[i], EMBED16_BASIS[j]);
+            }
+            acc.reduce()
+        });
+        let mut top = bits[0].v & EMBED16_BASIS[0];
+        for j in 1..4 {
+            top ^= bits[j].v & EMBED16_BASIS[j];
+        }
+        PVal { c, top }
+    }
+
+    #[inline(always)]
     fn add_constraint<const D: usize>(&mut self, x: &PVal<D>) {
         assert!(D <= self.degree, "constraint degree exceeds the relation's QuickSilver degree");
         debug_assert!(x.top.is_zero(), "unsatisfied constraint");
@@ -509,6 +537,15 @@ impl Qs for Verifier<'_> {
         let mut acc = Wide::from(bits[0]);
         for j in 1..8 {
             acc.add_mul(bits[j], EMBED_BASIS[j]);
+        }
+        acc.reduce()
+    }
+
+    #[inline(always)]
+    fn combine4<const D: usize>(&self, bits: &[Block; 4]) -> Block {
+        let mut acc = Wide::from(bits[0]);
+        for j in 1..4 {
+            acc.add_mul(bits[j], EMBED16_BASIS[j]);
         }
         acc.reduce()
     }

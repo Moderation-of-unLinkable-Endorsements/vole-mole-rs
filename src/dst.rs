@@ -107,8 +107,10 @@ define_dsts! {
         REFRESHER = 4,
         TARGET = 5,
     }
-    uov = (4, crate::uov::VERSION) {
+    // 4 was UOV.
+    mayo = (5, crate::mayo::VERSION) {
         PREIMAGE = 1,
+        LAMBDA = 2,
     }
 }
 

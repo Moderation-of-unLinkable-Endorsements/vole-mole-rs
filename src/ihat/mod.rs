@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! VOLE-IHAT: An Issuer-Hiding Anonymous Token (IHAT) from VOLE-in-the-Head and UOV.
+//! VOLE-IHAT: An Issuer-Hiding Anonymous Token (IHAT) from VOLE-in-the-Head and MAYO.
 //!
 //! An IHAT is an anonymous credential that we call an endorsement. A Client obtains an endorsement
 //! from an Anchor (the issuer), then redeems it with a Moderator (the verifier). Redemption proves
@@ -98,16 +98,16 @@ pub use issue::{ISSUE_REQUEST_BYTES, issue_request, issue_response};
 pub use redeem::{finalize_redeem, redeem_request_bytes};
 
 use crate::circuit::keccak800::{
-    self, InputMap, Params, State, init_state, init_state_with_fixed, input_map, qs_byte, qs_input,
+    self, InputMap, Params, State, init_state, init_state_with_fixed, input_map, qs_input,
 };
-use crate::circuit::uov::{Combination, qs_eval_combined_public_map};
+use crate::circuit::mayo::{Combination, qs_combine_target, qs_eval_combined_public_map, witness_preimage};
 use crate::circuit::{add_bit_constraints, add_output_constraints};
 use crate::dst::ihat::{
     COM as COM_DST, DERIVE as DERIVE_DST, ISSUE_SEED as ISSUE_SEED_DST, REDEEM_COMBINE as REDEEM_COMBINE_DST,
     REDEEM_PROOF as REDEEM_PROOF_DST, REDEEM_SEED as REDEEM_SEED_DST, TAG as TAG_DST,
 };
 use crate::dst::{Dst, Hash};
-use crate::uov::{self, M, N, Preimage};
+use crate::mayo::{self, PREIMAGE_BYTES, Preimage, TARGET_BYTES};
 use crate::voleith::block::Block;
 use crate::voleith::hash::Shake128;
 use crate::voleith::params::QS_CHALLENGE_BYTES;
@@ -146,10 +146,10 @@ pub type Context = [u8; CTX_BYTES];
 pub type ChallengeDigest = [u8; CHALLENGE_DIGEST_BYTES];
 type Seed = [u8; SEED_BYTES];
 /// Length of an issue response.
-pub const ISSUE_RESPONSE_BYTES: usize = SALT_BYTES + N;
+pub const ISSUE_RESPONSE_BYTES: usize = SALT_BYTES + PREIMAGE_BYTES;
 pub type IssueResponse = [u8; ISSUE_RESPONSE_BYTES];
 /// Length of a serialized [`Endorsement`].
-pub const ENDORSEMENT_BYTES: usize = R_BYTES + SALT_BYTES + N;
+pub const ENDORSEMENT_BYTES: usize = R_BYTES + SALT_BYTES + PREIMAGE_BYTES;
 /// Length of a serialized [`PendingEndorsement`].
 pub const PENDING_ENDORSEMENT_BYTES: usize = R_BYTES;
 const COMMITMENT_BYTES: usize = 32;
@@ -260,9 +260,9 @@ fn commit(r: &Opening) -> Commitment {
     prefix(&keccak800::keccak_p800(com_state(r)))
 }
 
-/// The salted UOV target signed at issuance. Keeping the salt secret in redemption witnesses
+/// The salted MAYO target signed at issuance. Keeping the salt secret in redemption witnesses
 /// preserves unlinkability even when it is chosen by the Anchor.
-fn tag(c: &Commitment, salt: &Salt, ctx_iss: &Context) -> uov::Target {
+fn tag(c: &Commitment, salt: &Salt, ctx_iss: &Context) -> mayo::Target {
     prefix(&keccak800::keccak_p800(tag_state(c, salt, ctx_iss)))
 }
 
@@ -312,11 +312,11 @@ fn add_selector_constraints<Q: Qs>(q: &mut Q, num_anchors: usize, wit_off_b: usi
     b
 }
 
-/// l(Q(s)) = l(out[0..M]) for the selected Anchor's public map Q, with l derived from chal2.
+/// l(Q(s)) = l(out[0..8 TARGET_BYTES]) for the selected Anchor's public map Q, with l derived from chal2.
 #[allow(clippy::too_many_arguments)]
 fn add_signature_constraint<Q: Qs>(
     q: &mut Q,
-    anchors: &[&uov::PublicKey],
+    anchors: &[&mayo::PublicKey],
     b: &[Q::Bit<1>],
     wit_off_s: usize,
     out: &[Q::Bit<OUTPUT_DEGREE>],
@@ -324,23 +324,19 @@ fn add_signature_constraint<Q: Qs>(
     dst: &Dst,
 ) {
     let l = Combination::new(chal2, dst);
-    let s: [Q::Val<1>; N] = core::array::from_fn(|i| q.witness_byte(wit_off_s + i));
+    let s = witness_preimage(q, wit_off_s);
     let mut lq = q.val_const::<3>(Block::ZERO);
     for (u, vk) in anchors.iter().enumerate() {
         let lp = qs_eval_combined_public_map(q, vk, &s, &l);
         lq = q.val_add(&lq, &q.bit_val_mul::<1, 2, 3>(&b[u], &lp));
     }
-    let mut lout = q.val_const::<OUTPUT_DEGREE>(Block::ZERO);
-    for k in 0..M {
-        let byte = qs_byte::<Q, OUTPUT_DEGREE>(q, out, k);
-        lout = q.val_add(&lout, &q.val_scale(l.coeff(k), &byte));
-    }
+    let lout = qs_combine_target(q, out, &l);
     let x = q.val_add(&lout, &q.val_lift::<3, OUTPUT_DEGREE>(&lq));
     q.add_constraint::<OUTPUT_DEGREE>(&x);
 }
 
 struct RedeemInstance<'a> {
-    anchors: &'a [&'a uov::PublicKey],
+    anchors: &'a [&'a mayo::PublicKey],
     nf: Nullifier,
     ctx_iss: Context,
     ctx_red: Context,
@@ -385,7 +381,7 @@ fn expand_redeem_seed(dst: &Dst, seed: &Seed) -> ProveSeed {
 /// on the number of Anchors in the set.
 #[derive(Clone)]
 pub struct AnchorSet<'a> {
-    keys: Vec<&'a uov::PublicKey>,
+    keys: Vec<&'a mayo::PublicKey>,
 }
 
 impl<'a> AnchorSet<'a> {
@@ -397,7 +393,7 @@ impl<'a> AnchorSet<'a> {
     /// Returns [`Error::InvalidAnchorSet`] if `keys` is empty, has more than `u32::MAX` keys, or
     /// has a repeated key.
     pub fn new(keys: impl IntoIterator<Item = &'a VerifyKey>) -> Result<Self, Error> {
-        let keys: Vec<_> = keys.into_iter().map(VerifyKey::uov).collect();
+        let keys: Vec<_> = keys.into_iter().map(VerifyKey::mayo).collect();
         if keys.is_empty() || u32::try_from(keys.len()).is_err() {
             return Err(Error::InvalidAnchorSet);
         }
@@ -418,7 +414,7 @@ impl<'a> AnchorSet<'a> {
     }
 
     /// Index of the Anchor whose public map takes s to t, without branching on the index.
-    fn find_issuer(&self, t: &uov::Target, s: &Preimage) -> Result<usize, Error> {
+    fn find_issuer(&self, t: &mayo::Target, s: &Preimage) -> Result<usize, Error> {
         let mut i = 0u64;
         let mut found = Choice::from(0);
         for (u, vk) in self.keys.iter().enumerate() {
@@ -560,7 +556,7 @@ impl Endorsement {
 
     /// Deserialize an endorsement previously produced by [`Endorsement::to_bytes`].
     ///
-    /// This does not verify the endorsement's UOV signature against an Anchor verification key;
+    /// This does not verify the endorsement's MAYO signature against an Anchor verification key;
     /// only deserialize bytes from trusted, authenticated local storage.
     ///
     /// Returns [`Error::InvalidEncoding`] if `bytes.len() != ENDORSEMENT_BYTES`.

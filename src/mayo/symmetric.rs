@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Symmetric primitives: SHAKE256, and the AES-128-CTR expansion of P1 || P2.
+//! Symmetric primitives: SHAKE256, the AES-128-CTR expansion of P1 || P2, and the AES-128 expansion
+//! of the linear term Lambda.
 
 use super::*;
 use aes::Aes128;
@@ -20,7 +21,7 @@ use aes::cipher::{Array, BlockCipherEncrypt, KeyInit, consts::U16};
 
 pub(super) const SHAKE256_RATE: usize = 136;
 
-/// Incremental SHAKE256 (pqov's `hash_ctx` with the bundled fips202).
+/// Incremental SHAKE256 (the `fips202` of MAYO-C).
 #[derive(Clone)]
 pub(super) struct Shake256 {
     st: [u64; 25],
@@ -85,7 +86,7 @@ pub(super) fn shake256(parts: &[&[u8]], out: &mut [u8]) {
 }
 
 /// Expand P1 || P2 from the public seed: AES-128-CTR with a zero nonce and a 32-bit big-endian
-/// block counter in the last four bytes, starting at zero (pqov's `prng_gen_publicinputs`).
+/// block counter in the last four bytes, starting at zero (MAYO-C's `AES_128_CTR`).
 pub(super) fn expand_p1p2(seed: &[u8; PK_SEED_BYTES], out: &mut [u8]) {
     let cipher = Aes128::new(&Array::from(*seed));
     let counter_block = |t: usize| {
@@ -105,4 +106,26 @@ pub(super) fn expand_p1p2(seed: &[u8; PK_SEED_BYTES], out: &mut [u8]) {
         let len = rest.len();
         rest.copy_from_slice(&b[..len]);
     }
+}
+
+/// Expand the linear term Lambda (n m-vectors) from a 32-byte seed (MAYO-C's `derive_lambda`):
+/// block j of the keystream is AES-128(key, iv ^ j), with key = seed[..16], iv = seed[16..], and j
+/// big-endian in the last four bytes.
+pub(super) fn expand_lambda(seed: &[u8; LAMBDA_SEED_BYTES]) -> Box<[MVec; N]> {
+    let cipher = Aes128::new(&Array::from(<[u8; 16]>::try_from(&seed[..16]).unwrap()));
+    let mut bytes = vec![0u8; N * M_BYTES];
+    let (blocks, rest) = bytes.as_chunks_mut::<16>();
+    debug_assert!(rest.is_empty());
+    for (j, b) in blocks.iter_mut().enumerate() {
+        b.copy_from_slice(&seed[16..]);
+        for (x, c) in b[12..].iter_mut().zip((j as u32).to_be_bytes()) {
+            *x ^= c;
+        }
+    }
+    cipher.encrypt_blocks(Array::<u8, U16>::cast_slice_from_core_mut(blocks));
+    let mut out = Box::new([[0u64; L]; N]);
+    for (o, b) in out.iter_mut().zip(bytes.chunks_exact(M_BYTES)) {
+        *o = mvec_from_bytes(b);
+    }
+    out
 }

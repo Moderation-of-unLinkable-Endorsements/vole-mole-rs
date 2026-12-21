@@ -15,7 +15,7 @@
 //! Constraint building blocks shared by the relations.
 
 pub mod keccak800;
-pub mod uov;
+pub mod mayo;
 
 use crate::voleith::qs::Qs;
 
