@@ -16,7 +16,7 @@
 //! then lifted to a VOLE over GF(2^128).
 
 use crate::voleith::aes::keygen_ctr_each;
-use crate::voleith::bavc::{self, ProverCommitment, leaf_pos, vole_key_leaf};
+use crate::voleith::bavc::{self, ProverCommitment, hash_pos, vole_key_leaf};
 use crate::voleith::block::{Block, as_bytes, as_bytes_mut, zeroed};
 use crate::voleith::crt::{Crt, barrett_reduce, transpose_column_blocks};
 use crate::voleith::gf128;
@@ -201,7 +201,7 @@ pub fn commit<P: ParamSet>(p: &Layout, seed: Block, iv: Block, proof: &mut [u8])
     for i in 0..P::TAU {
         let k = P::tree_k(i);
         for (j, key) in keys[..1 << k].iter_mut().enumerate() {
-            *key = com.tree[leaf_pos::<P>(i, vole_key_leaf(j, 0))];
+            *key = com.vole_keys[hash_pos::<P>(i, vole_key_leaf(j, 0))];
         }
         accum.fill(Block::ZERO);
         let col = P::tree_col(i);
@@ -294,7 +294,7 @@ pub fn reconstruct<P: ParamSet>(p: &Layout, iv: Block, proof: &[u8]) -> Option<(
     for i in 0..P::TAU {
         let k = P::tree_k(i);
         for (j, key) in keys[..1 << k].iter_mut().enumerate() {
-            *key = vc.tree[leaf_pos::<P>(i, vole_key_leaf(j, vc.delta_i[i]))];
+            *key = vc.vole_keys[hash_pos::<P>(i, vole_key_leaf(j, vc.delta_i[i]))];
         }
         let col = P::tree_col(i);
         let q = &mut cols[col * cb..(col + k) * cb];

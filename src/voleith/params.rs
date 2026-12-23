@@ -16,7 +16,6 @@
 
 use std::sync::OnceLock;
 
-use crate::voleith::bavc::HASH_LEN;
 use crate::voleith::crt::Crt;
 use crate::voleith::crt_tables::{em128f, em128s};
 
@@ -44,6 +43,10 @@ pub trait ParamSet: 'static {
     const DELTA_BITS: usize;
     /// Maximum number of tree nodes revealed when opening the vector commitment.
     const T_OPEN: usize;
+    /// FAEST uses statistically binding leaf commitments; FAEST-EM uses the PRG directly.
+    const STAT_BINDING: bool = false;
+    const HASH_BLOCKS: usize = if Self::STAT_BINDING { 3 } else { 2 };
+    const HASH_LEN: usize = Self::HASH_BLOCKS * 16;
 
     /// Depth of the shorter trees.
     const MIN_K: usize = Self::DELTA_BITS / Self::TAU;
@@ -55,7 +58,7 @@ pub trait ParamSet: 'static {
     const COMMIT_LEAVES: usize =
         (Self::NUM_MAX_K << (Self::MIN_K + 1)) + ((Self::TAU - Self::NUM_MAX_K) << Self::MIN_K);
     /// Size of the opening of the vector commitment.
-    const OPEN_BYTES: usize = Self::TAU * HASH_LEN + Self::T_OPEN * 16;
+    const OPEN_BYTES: usize = Self::TAU * Self::HASH_LEN + Self::T_OPEN * 16;
 
     /// The CRT tables and the lookup tables built from them.
     fn crt() -> &'static Crt;
@@ -80,6 +83,22 @@ pub struct Em128f;
 /// FAEST-EM-128s: smaller proofs, slower proving and verification.
 #[derive(Clone, Copy, Debug)]
 pub struct Em128s;
+
+/// FAEST v3-128f (AES-128, not Even-Mansour).
+#[derive(Clone, Copy, Debug)]
+pub struct Faest128f;
+
+impl ParamSet for Faest128f {
+    const TAU: usize = Em128f::TAU;
+    const DELTA_BITS: usize = Em128f::DELTA_BITS;
+    const T_OPEN: usize = 108;
+    const STAT_BINDING: bool = true;
+
+    fn crt() -> &'static Crt {
+        // The two sets have the same tree depths and CRT decomposition.
+        Em128f::crt()
+    }
+}
 
 impl ParamSet for Em128f {
     const TAU: usize = 17;

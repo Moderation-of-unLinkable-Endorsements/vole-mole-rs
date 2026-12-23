@@ -60,7 +60,7 @@ use hash::{Shake128, Shake128X4};
 use params::{
     COMMIT_CHECK_BYTES, Layout, MAX_QS_DEGREE, QS_CHALLENGE_BYTES, VOLE_CHECK_CHALLENGE_BYTES, VOLE_CHECK_PROOF_BYTES,
 };
-pub use params::{Em128f, ParamSet};
+pub use params::{Em128f, Faest128f, ParamSet};
 use qs::Qs;
 
 pub const PROVE_SEED_BYTES: usize = 16;
@@ -92,8 +92,10 @@ const CHAL2_DELAYED_BINDER_TAG: u8 = 17;
 pub trait Relation {
     /// The VOLEitH parameter set.
     type Params: ParamSet;
-    /// The domain separation tag of the relation.
-    const DST: Dst;
+    /// Tag appended after [`Self::hash_instance`]. Use `None` when the instance
+    /// encoding handles domain separation itself, e.g. for FAEST compatibility.
+    /// Delayed binding requires `Some` because the instance is not yet available.
+    const DST: Option<Dst>;
     /// The maximum degree of the constraints, between 2 and [`params::MAX_QS_DEGREE`]. It
     /// determines the number of VOLE masks and the length of the QuickSilver proof.
     const QS_DEGREE: usize;
@@ -103,11 +105,16 @@ pub trait Relation {
     ///
     /// **Security requirement:** setting this to `true` ties the CRT gate label offset to
     /// `witness[0..16]` via the public witness correction `d = u ^ w`, letting a verifier test a
-    /// guess for `witness[0..16]` (and, with a correct guess, recover the CRT VOLE masks). Only set
+    /// guess for `witness[0..16]` (and, with a correct guess, recover the CRT VOLE masks).
+    /// For generic relations, only set
     /// this to `true` when `witness[0..16]` has 128 bits of uniform secret min-entropy unknown to
     /// the verifier (and the witness is at least 16 bytes). Leaving this `false` (the default) is
     /// safe for generic relations (such as PoMFRIT, where the witness does not begin with a 128-bit
     /// uniform secret) and adds bytes to the proof.
+    ///
+    /// The native FAEST v3-128f wire format specifically requires reuse with its
+    /// restricted AES key distribution. This does not give a generic relation
+    /// a uniform 128-bit prefix.
     const REUSE_CRT_WITNESS: bool = false;
 
     /// Length of the witness.
@@ -185,7 +192,7 @@ impl<'a, R: Relation> Binding<'a, R> {
                 let mut h = Shake128::new();
                 h.update(&(witness_bytes as u32).to_le_bytes())
                     .update(&(witness_prefix_bytes as u32).to_le_bytes())
-                    .update(&R::DST)
+                    .update(&R::DST.expect("delayed binding requires a domain separation tag"))
                     .update_byte(MU_DELAYED_TAG);
                 h.finalize()
             }
@@ -196,7 +203,10 @@ impl<'a, R: Relation> Binding<'a, R> {
 fn hash_mu<R: Relation>(inst: &R) -> [u8; 32] {
     let mut h = Shake128::new();
     inst.hash_instance(&mut h);
-    h.update(&R::DST).update_byte(MU_TAG);
+    if let Some(dst) = R::DST {
+        h.update(&dst);
+    }
+    h.update_byte(MU_TAG);
     h.finalize()
 }
 
@@ -540,7 +550,7 @@ mod tests {
     struct Toy<P, const W: usize, const REUSE: bool>(u8, PhantomData<P>);
     impl<P: ParamSet, const W: usize, const REUSE: bool> Relation for Toy<P, W, REUSE> {
         type Params = P;
-        const DST: Dst = *b"toy\0";
+        const DST: Option<Dst> = Some(*b"toy\0");
         const QS_DEGREE: usize = 9;
         const REUSE_CRT_WITNESS: bool = REUSE;
         fn witness_bytes(&self) -> usize {
@@ -572,7 +582,7 @@ mod tests {
     struct Toy1<P>(u8, PhantomData<P>);
     impl<P: ParamSet> Relation for Toy1<P> {
         type Params = P;
-        const DST: Dst = *b"toy1";
+        const DST: Option<Dst> = Some(*b"toy1");
         const QS_DEGREE: usize = 2;
         fn witness_bytes(&self) -> usize {
             1
@@ -695,7 +705,7 @@ mod tests {
         struct Toy32<P>(bool, PhantomData<P>);
         impl<P: ParamSet> Relation for Toy32<P> {
             type Params = P;
-            const DST: Dst = *b"ty32";
+            const DST: Option<Dst> = Some(*b"ty32");
             const QS_DEGREE: usize = 32;
             const REUSE_CRT_WITNESS: bool = true;
             fn witness_bytes(&self) -> usize {
@@ -741,7 +751,7 @@ mod tests {
     struct KatToy<P, const PREFIX: usize, const REUSE: bool = true>([u8; 16], PhantomData<P>);
     impl<P: ParamSet, const PREFIX: usize, const REUSE: bool> Relation for KatToy<P, PREFIX, REUSE> {
         type Params = P;
-        const DST: Dst = *b"vole";
+        const DST: Option<Dst> = Some(*b"vole");
         const QS_DEGREE: usize = 9;
         const REUSE_CRT_WITNESS: bool = REUSE;
         fn witness_bytes(&self) -> usize {
@@ -1022,7 +1032,7 @@ mod tests {
     struct VarLen(usize);
     impl Relation for VarLen {
         type Params = Em128f;
-        const DST: Dst = *b"vlen";
+        const DST: Option<Dst> = Some(*b"vlen");
         const QS_DEGREE: usize = 9;
         fn witness_bytes(&self) -> usize {
             self.0

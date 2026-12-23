@@ -93,7 +93,7 @@ pub(super) struct SpendRelation<'a> {
 
 impl Relation for SpendRelation<'_> {
     type Params = VoleithParams;
-    const DST: Dst = SPEND_PROOF_DST;
+    const DST: Option<Dst> = Some(SPEND_PROOF_DST);
     const QS_DEGREE: usize = KeccakParams::QS_DEGREE;
     // The first 16 witness bytes are a prefix of the uniform, secret opening `r`, so they
     // are safe to reuse for CRT masking.

@@ -16,11 +16,9 @@
 
 use crate::voleith::aes::keygen_ctr;
 use crate::voleith::block::{Block, as_bytes};
+use crate::voleith::gf128::Wide;
 use crate::voleith::hash::{Shake128, Shake128X4};
 use crate::voleith::params::ParamSet;
-
-/// Length of a leaf hash.
-pub const HASH_LEN: usize = 32;
 
 const fn commit_nodes<P: ParamSet>() -> usize {
     2 * P::COMMIT_LEAVES - 1
@@ -39,7 +37,7 @@ pub fn leaf_pos<P: ParamSet>(vec: usize, leaf: usize) -> usize {
         + if leaf < short { P::TAU * leaf + vec } else { (P::TAU - P::NUM_MAX_K) * short + P::NUM_MAX_K * leaf + vec }
 }
 
-/// Index of the hash of leaf `leaf` of vector `vec` (each hash is 2 blocks). The longer vectors
+/// Index of the hash of leaf `leaf` of vector `vec`. The longer vectors
 /// come first.
 #[inline(always)]
 pub fn hash_pos<P: ParamSet>(vec: usize, leaf: usize) -> usize {
@@ -105,36 +103,68 @@ fn expand_tree<P: ParamSet>(iv: Block, tree: &mut [Block], start: usize, reveale
     debug_assert_eq!(i, first_leaf::<P>());
 }
 
-/// Hash every leaf: 2 blocks of PRG output under the leaf key.
-fn hash_leaves<P: ParamSet>(iv: Block, tree: &[Block], hashed: &mut [Block]) {
+/// FAEST v3: mask the product of the VOLE seed and the shared hash key in GF(2^384).
+fn binding_hash([seed, a, b, c]: [Block; 4], key: &[Block; 3]) -> [Block; 3] {
+    let mut h = [a, b, c, Block::ZERO];
+    for i in 0..3 {
+        let (lo, hi) = Wide::mul(seed, key[i]).halves();
+        h[i] ^= lo;
+        h[i + 1] ^= hi;
+    }
+    // x^384 = x^12 + x^3 + x^2 + 1.
+    let (lo, hi) = Wide::mul(h[3], Block::from_u128_const(0x100d)).halves();
+    [h[0] ^ lo, h[1] ^ hi, h[2]]
+}
+
+/// The original tree seeds are needed to open the commitment. For non-EM
+/// FAEST the VOLE keys are distinct, derived from the first PRG output block.
+fn hash_leaves<P: ParamSet>(iv: Block, tree: &[Block]) -> (Vec<Block>, Vec<Block>) {
+    let mut hashed = crate::voleith::block::zeroed(P::HASH_BLOCKS * P::COMMIT_LEAVES);
+    let mut vole_keys = crate::voleith::block::zeroed(P::COMMIT_LEAVES);
+    let mut hash_key = [Block::ZERO; 3];
+    if P::STAT_BINDING {
+        let mut h = Shake128::new();
+        h.update(&iv.to_bytes()).update_byte(0);
+        let bytes = h.finalize::<48>();
+        hash_key = core::array::from_fn(|i| Block::load(&bytes[16 * i..]));
+    }
     for vec in 0..P::TAU {
         let tweak = (vec + first_leaf::<P>()) as u32;
         for chunk in (0..1 << P::tree_k(vec)).step_by(8) {
             let keys: [Block; 8] = core::array::from_fn(|l| tree[leaf_pos::<P>(vec, chunk + l)]);
-            let mut out = [[Block::ZERO; 2]; 8];
-            keygen_ctr(&keys, iv, &[tweak; 8], 0, None, &mut out);
-            for l in 0..8 {
-                let h = hash_pos::<P>(vec, chunk + l);
-                hashed[2 * h] = out[l][0];
-                hashed[2 * h + 1] = out[l][1];
+            let start = hash_pos::<P>(vec, chunk);
+            if P::STAT_BINDING {
+                let mut out = [[Block::ZERO; 4]; 8];
+                keygen_ctr(&keys, iv, &[tweak; 8], 0, None, &mut out);
+                for (l, blocks) in out.into_iter().enumerate() {
+                    let i = start + l;
+                    vole_keys[i] = blocks[0];
+                    hashed[3 * i..3 * i + 3].copy_from_slice(&binding_hash(blocks, &hash_key));
+                }
+            } else {
+                vole_keys[start..start + 8].copy_from_slice(&keys);
+                let mut out = [[Block::ZERO; 2]; 8];
+                keygen_ctr(&keys, iv, &[tweak; 8], 0, None, &mut out);
+                hashed[2 * start..2 * start + 16].copy_from_slice(out.as_flattened());
             }
         }
     }
+    (hashed, vole_keys)
 }
 
 pub struct ProverCommitment {
     pub tree: Vec<Block>,
-    /// The leaf hashes, 2 blocks each, ordered by vector then leaf.
+    /// The leaf hashes, ordered by vector then leaf.
     pub hashed: Vec<Block>,
+    pub vole_keys: Vec<Block>,
 }
 
 pub fn commit<P: ParamSet>(seed: Block, iv: Block) -> ProverCommitment {
     let mut tree = crate::voleith::block::zeroed(commit_nodes::<P>());
     tree[0] = seed;
     expand_tree::<P>(iv, &mut tree, 0, None);
-    let mut hashed = crate::voleith::block::zeroed(2 * P::COMMIT_LEAVES);
-    hash_leaves::<P>(iv, &tree, &mut hashed);
-    ProverCommitment { tree, hashed }
+    let (hashed, vole_keys) = hash_leaves::<P>(iv, &tree);
+    ProverCommitment { tree, hashed, vole_keys }
 }
 
 /// Hash the leaf hashes of each of `num_vecs` vectors of `len` bytes, four at a time.
@@ -161,8 +191,8 @@ fn hash_vectors(outer: &mut Shake128, bytes: &[u8], num_vecs: usize, len: usize)
 /// Hash of all leaf hashes, binding the commitment.
 pub fn hash_hashed_leaves<P: ParamSet>(hashed: &[Block]) -> [u8; 32] {
     let bytes = as_bytes(hashed);
-    let long = HASH_LEN << (P::MIN_K + 1);
-    let short = HASH_LEN << P::MIN_K;
+    let long = P::HASH_LEN << (P::MIN_K + 1);
+    let short = P::HASH_LEN << P::MIN_K;
     let mut outer = Shake128::new();
     hash_vectors(&mut outer, bytes, P::NUM_MAX_K, long);
     hash_vectors(&mut outer, &bytes[P::NUM_MAX_K * long..], P::TAU - P::NUM_MAX_K, short);
@@ -196,9 +226,9 @@ pub fn open<P: ParamSet>(com: &ProverCommitment, delta: &[u8; 16], opening: &mut
     }
     let mut w = 0;
     for (vec, &d) in delta_i.iter().enumerate() {
-        let h = hash_pos::<P>(vec, d);
-        opening[w..w + HASH_LEN].copy_from_slice(as_bytes(&com.hashed[2 * h..2 * h + 2]));
-        w += HASH_LEN;
+        let h = hash_pos::<P>(vec, d) * P::HASH_BLOCKS;
+        opening[w..w + P::HASH_LEN].copy_from_slice(as_bytes(&com.hashed[h..h + P::HASH_BLOCKS]));
+        w += P::HASH_LEN;
     }
     for i in (0..first_leaf::<P>()).rev() {
         let (l, r) = (hidden[2 * i + 1], hidden[2 * i + 2]);
@@ -215,6 +245,7 @@ pub struct VerifierCommitment {
     /// The tree, with garbage on the paths to the hidden leaves (zero at the hidden leaves).
     pub tree: Vec<Block>,
     pub hashed: Vec<Block>,
+    pub vole_keys: Vec<Block>,
     pub delta_i: Vec<usize>,
 }
 
@@ -227,7 +258,7 @@ pub fn verify<P: ParamSet>(iv: Block, opening: &[u8], delta: &[u8; 16]) -> Optio
         for (vec, &d) in delta_i.iter().enumerate() {
             hidden[leaf_pos::<P>(vec, d)] = true;
         }
-        let mut pos = P::TAU * HASH_LEN;
+        let mut pos = P::TAU * P::HASH_LEN;
         for i in (0..first_leaf::<P>()).rev() {
             let (l, r) = (hidden[2 * i + 1], hidden[2 * i + 2]);
             hidden[i] = l || r;
@@ -246,15 +277,16 @@ pub fn verify<P: ParamSet>(iv: Block, opening: &[u8], delta: &[u8; 16]) -> Optio
         }
     }
     expand_tree::<P>(iv, &mut tree, 1, Some(&revealed));
-    let mut hashed = crate::voleith::block::zeroed(2 * P::COMMIT_LEAVES);
-    hash_leaves::<P>(iv, &tree, &mut hashed);
+    let (mut hashed, mut vole_keys) = hash_leaves::<P>(iv, &tree);
     for (vec, &d) in delta_i.iter().enumerate() {
         tree[leaf_pos::<P>(vec, d)] = Block::ZERO;
         let h = hash_pos::<P>(vec, d);
-        hashed[2 * h] = Block::load(&opening[HASH_LEN * vec..]);
-        hashed[2 * h + 1] = Block::load(&opening[HASH_LEN * vec + 16..]);
+        vole_keys[h] = Block::ZERO;
+        for i in 0..P::HASH_BLOCKS {
+            hashed[P::HASH_BLOCKS * h + i] = Block::load(&opening[P::HASH_LEN * vec + 16 * i..]);
+        }
     }
-    Some(VerifierCommitment { tree, hashed, delta_i })
+    Some(VerifierCommitment { tree, hashed, vole_keys, delta_i })
 }
 
 #[cfg(test)]
@@ -349,8 +381,12 @@ mod tests {
             assert_eq!(hash_hashed_leaves::<P>(&v.hashed), hash_hashed_leaves::<P>(&com.hashed));
             for vec in 0..P::TAU {
                 for leaf in 0..1 << P::tree_k(vec) {
+                    let h = hash_pos::<P>(vec, leaf);
                     if leaf != v.delta_i[vec] {
+                        assert_eq!(v.vole_keys[h], com.vole_keys[h]);
                         assert_eq!(v.tree[leaf_pos::<P>(vec, leaf)], com.tree[leaf_pos::<P>(vec, leaf)]);
+                    } else {
+                        assert_eq!(v.vole_keys[h], Block::ZERO);
                     }
                 }
             }
@@ -361,6 +397,7 @@ mod tests {
     #[test]
     fn open_verify_roundtrip_128f() {
         open_verify_roundtrip::<Em128f>();
+        open_verify_roundtrip::<crate::voleith::Faest128f>();
     }
 
     #[test]

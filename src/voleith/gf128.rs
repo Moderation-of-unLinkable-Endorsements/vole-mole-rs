@@ -59,9 +59,13 @@ impl Wide {
     }
 
     #[inline(always)]
+    pub(super) fn halves(self) -> (Block, Block) {
+        (self.lo ^ self.mid.shl64(), self.hi ^ self.mid.shr64())
+    }
+
+    #[inline(always)]
     pub fn reduce(self) -> Block {
-        let lo = self.lo ^ self.mid.shl64();
-        let hi = self.hi ^ self.mid.shr64();
+        let (lo, hi) = self.halves();
         let x = Block::clmul_hl(hi, MODULUS);
         let lo = lo ^ x.shl64();
         lo ^ Block::clmul_ll(hi ^ x.shr64(), MODULUS)

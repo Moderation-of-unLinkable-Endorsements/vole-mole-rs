@@ -101,7 +101,7 @@ pub(super) struct RedeemRelation<'a>(pub(super) RedeemInstance<'a>);
 
 impl Relation for RedeemRelation<'_> {
     type Params = VoleithParams;
-    const DST: Dst = REDEEM_PROOF_DST;
+    const DST: Option<Dst> = Some(REDEEM_PROOF_DST);
     const QS_DEGREE: usize = KeccakParams::QS_DEGREE;
     // The first 16 witness bytes are a prefix of the uniform, secret opening `r`, so they
     // are safe to reuse for CRT masking.

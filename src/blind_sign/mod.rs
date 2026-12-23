@@ -140,7 +140,7 @@ struct SigRelation<'a> {
 
 impl Relation for SigRelation<'_> {
     type Params = voleith::Em128f;
-    const DST: Dst = PROOF_DST;
+    const DST: Option<Dst> = Some(PROOF_DST);
     const QS_DEGREE: usize = 2;
 
     // The witness begins with the target mask r, which the Issuer can derive once it knows the
