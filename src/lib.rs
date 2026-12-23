@@ -48,7 +48,7 @@ pub mod ihat;
 mod kat;
 mod keypair;
 pub(crate) mod uov;
-pub(crate) mod voleith;
+pub mod voleith;
 
 pub(crate) fn read_array<const K: usize>(bytes: &mut &[u8]) -> [u8; K] {
     let (head, tail) = bytes.split_at(K);
