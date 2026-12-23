@@ -110,6 +110,10 @@ define_dsts! {
     uov = (4, crate::uov::VERSION) {
         PREIMAGE = 1,
     }
+    vrf = (5, crate::vrf::VERSION) {
+        PROOF = 1,
+        EVAL = 2,
+    }
 }
 
 const fn eq(a: &Dst, b: &Dst) -> bool {

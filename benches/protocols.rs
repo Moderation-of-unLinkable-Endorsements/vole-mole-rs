@@ -12,13 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Benchmarks for IHAT, ACT, and PoMFRIT blind signatures.
+//! Benchmarks for IHAT, ACT, PoMFRIT blind signatures, and the VRF prototype.
 
 use criterion::{BatchSize, BenchmarkId, Criterion, criterion_group, criterion_main};
 use getrandom::{SysRng, rand_core::UnwrapErr};
 use std::hint::black_box;
 use std::time::Duration;
-use vole_mole::{act, blind_sign, ihat};
+use vole_mole::{act, blind_sign, ihat, vrf};
 
 fn filled<const N: usize>(start: u8) -> [u8; N] {
     core::array::from_fn(|i| start.wrapping_add(i as u8))
@@ -150,5 +150,27 @@ fn bench_blind_sign(c: &mut Criterion) {
     g.finish();
 }
 
-criterion_group!(benches, bench_ihat, bench_act, bench_blind_sign);
+fn bench_vrf(c: &mut Criterion) {
+    let sk = vrf::SecretKey::new(&filled(0x60));
+    let pk = sk.public_key();
+    let mut rng = UnwrapErr(SysRng);
+
+    let mut g = c.benchmark_group("vrf");
+    g.sample_size(30).measurement_time(Duration::from_secs(2));
+
+    for n in [1, 4, 8, 16] {
+        let inputs: Vec<Vec<u8>> = (0..n).map(|i| format!("key transparency label {i}").into_bytes()).collect();
+        let input_refs: Vec<&[u8]> = inputs.iter().map(Vec::as_slice).collect();
+        g.bench_with_input(BenchmarkId::new("evaluate_batch", n), &n, |b, _| {
+            b.iter(|| black_box(vrf::evaluate_batch(&sk, &input_refs, &mut rng)))
+        });
+        let (outputs, proof) = vrf::evaluate_batch(&sk, &input_refs, &mut rng);
+        g.bench_with_input(BenchmarkId::new("verify_batch", n), &n, |b, _| {
+            b.iter(|| black_box(vrf::verify_batch(&pk, &input_refs, &outputs, &proof).unwrap()))
+        });
+    }
+    g.finish();
+}
+
+criterion_group!(benches, bench_ihat, bench_act, bench_blind_sign, bench_vrf);
 criterion_main!(benches);

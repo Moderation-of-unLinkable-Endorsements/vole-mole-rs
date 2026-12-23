@@ -26,6 +26,9 @@
 //! - [`blind_sign`]: The [PoMFRIT] blind signature, a building block for Privacy Pass or a simple
 //!   MOLE Moderator Credential.
 //!
+//! - [`vrf`]: A prototype post-quantum VRF from AES-128 and VOLE-in-the-Head, inspired by a
+//!   Key Transparency mailing list proposal.
+//!
 //! Integers in messages, serialized state, and hash inputs are encoded in little-endian, and bit
 //! `j` of byte `k` of a witness is witness bit `8 * k + j`.
 //!
@@ -49,6 +52,7 @@ mod kat;
 mod keypair;
 pub(crate) mod uov;
 pub(crate) mod voleith;
+pub mod vrf;
 
 pub(crate) fn read_array<const K: usize>(bytes: &mut &[u8]) -> [u8; K] {
     let (head, tail) = bytes.split_at(K);

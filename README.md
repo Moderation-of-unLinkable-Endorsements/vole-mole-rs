@@ -12,6 +12,9 @@ scheme and the VOLE-in-the-Head (VOLEitH) proof system of [FAEST].
 - [`blind_sign`](src/blind_sign): the [PoMFRIT] blind  signature, a building
   block for Privacy Pass or a simple MOLE Credential.
 
+- [`vrf`](src/vrf): a prototype AES-128-based VRF inspired by the Key
+  Transparency "Post-Quantum Updates" thread, proved with VOLEitH.
+
 > [!WARNING]
 > This software is under development and we are working on a security analysis.
 > Expect breaking changes in the mean time.
