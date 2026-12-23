@@ -32,9 +32,9 @@ const HASH_SUFFIX: u8 = 0x80;
 pub(crate) struct Hash(Shake128);
 
 impl Hash {
-    pub fn new(dst: &Dst) -> Self {
+    pub fn new(domain: &Dst) -> Self {
         let mut h = Shake128::new();
-        h.update(dst);
+        h.update(domain);
         Self(h)
     }
 

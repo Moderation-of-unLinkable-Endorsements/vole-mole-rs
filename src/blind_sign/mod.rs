@@ -73,7 +73,7 @@ use crate::voleith::block::Block;
 use crate::voleith::gf128::{Wide, embed8};
 use crate::voleith::hash::Shake128;
 use crate::voleith::params::{Layout, QS_CHALLENGE_BYTES};
-use crate::voleith::qs::Qs;
+use crate::voleith::qs::{Qs, Val};
 use crate::voleith::{self, Binding, PROVE_SEED_BYTES, PendingProof, ProveSeed, Relation, VoleGenDigest};
 use rand_core::CryptoRng;
 
@@ -168,19 +168,27 @@ impl Relation for SigRelation<'_> {
 
         // l(P(s)) + l(h) + l(r) = 0.
         let l = Combination::new(chal2, &COMBINE_DST);
-        let s: [Q::Val<1>; N] = core::array::from_fn(|i| q.witness_byte(WIT_OFF_S + i));
-        let lp = qs_eval_combined_public_map(q, self.vk, &s, &l);
-        let mut lr = q.val_const::<1>(Block::ZERO);
-        let mut lh = Wide::zero();
-        for k in 0..M {
-            let r_k = q.witness_byte(WIT_OFF_R + k);
-            lr = q.val_add(&lr, &q.val_scale(l.coeff(k), &r_k));
-            lh.add_mul(l.coeff(k), embed8(self.h[k]));
-        }
-        let lrh = q.val_add(&lr, &q.val_const::<1>(lh.reduce()));
-        let x = q.val_add(&lp, &q.val_lift::<1, 2>(&lrh));
+        let x = eval_sig_constraint(q, self.vk, &self.h, &l);
         q.add_constraint::<2>(&x);
     }
+}
+
+/// Evaluate the degree-2 PoMFRIT RLC residual `l(P(s)) + l(r) + l(h)`.
+fn eval_sig_constraint<Q: Qs>(q: &Q, vk: &uov::PublicKey, h: &Target, l: &Combination) -> Val<Q, 2> {
+    let s: [Val<Q, 1>; N] = core::array::from_fn(|i| q.witness_byte(WIT_OFF_S + i));
+    let lp = qs_eval_combined_public_map(q, vk, &s, l);
+    let mut lr = q.val_const::<1>(Block::ZERO);
+    for k in 0..M {
+        let r_k = q.witness_byte(WIT_OFF_R + k);
+        let scaled = q.val_scale(l.coeff(k), &r_k);
+        lr = q.val_add(&lr, &scaled);
+    }
+    let mut lh = Wide::zero();
+    for k in 0..M {
+        lh.add_mul(l.coeff(k), embed8(h[k]));
+    }
+    let lrh = q.val_add(&lr, &q.val_const::<1>(lh.reduce()));
+    q.val_add(&lp, &q.val_lift::<1, 2>(&lrh))
 }
 
 const PROOF_LAYOUT: Layout = voleith::layout::<SigRelation>(WITNESS_BYTES);
