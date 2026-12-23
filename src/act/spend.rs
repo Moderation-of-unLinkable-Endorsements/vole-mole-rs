@@ -59,10 +59,10 @@ fn carries(a: u64, b: u64) -> u64 {
 /// Ripple-carry adder over committed bits, with carries from the witness. Returns 65 sum bits.
 fn add_balances<Q: Qs>(
     q: &mut Q,
-    a: impl Fn(&Q, usize) -> Q::Bit<1>,
-    b: impl Fn(&Q, usize) -> Q::Bit<1>,
+    a: impl Fn(&Q, usize) -> Bit<Q, 1>,
+    b: impl Fn(&Q, usize) -> Bit<Q, 1>,
     wit_off_carries: usize,
-) -> Vec<Q::Bit<1>> {
+) -> Vec<Bit<Q, 1>> {
     let mut sum = Vec::with_capacity(BALANCE_BITS + 1);
     let mut k = q.bit_const::<1>(false);
     for i in 0..BALANCE_BITS {
@@ -162,7 +162,7 @@ impl Relation for SpendRelation<'_> {
         let tag_out = KeccakParams::qs_keccak(q, &input, SPEND_WIT_OFF_TAG_STATES, 8 * M);
 
         let l = Combination::new(chal2, &SPEND_COMBINE_DST);
-        let s: [Q::Val<1>; N] = core::array::from_fn(|i| q.witness_byte(SPEND_WIT_OFF_S + i));
+        let s: [Val<Q, 1>; N] = core::array::from_fn(|i| q.witness_byte(SPEND_WIT_OFF_S + i));
         let lp = qs_eval_combined_public_map(q, self.vk, &s, &l);
         let mut ly = q.val_const::<OUTPUT_DEGREE>(Block::ZERO);
         for k in 0..M {

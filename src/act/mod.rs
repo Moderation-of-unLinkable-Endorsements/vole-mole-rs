@@ -103,7 +103,7 @@ use crate::uov::{self, M, N, Preimage};
 use crate::voleith::block::Block;
 use crate::voleith::hash::Shake128;
 use crate::voleith::params::QS_CHALLENGE_BYTES;
-use crate::voleith::qs::Qs;
+use crate::voleith::qs::{Bit, Qs, Val};
 use crate::voleith::{self, PROVE_SEED_BYTES, ProveSeed, Relation};
 use crate::{read_array, write_slice};
 use rand_core::CryptoRng;

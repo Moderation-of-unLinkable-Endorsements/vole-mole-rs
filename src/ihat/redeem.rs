@@ -49,9 +49,9 @@ const REDEEM_DERIVE_TO_WIT: InputMap = input_map(&[
 /// `hi_eq & lo_eq` equals `1` iff they are equal.
 fn cmp_pair<Q: Qs, const D: usize, const E: usize>(
     q: &Q,
-    (hi_lt, hi_eq): (Q::Bit<D>, Q::Bit<D>),
-    (lo_lt, lo_eq): (Q::Bit<D>, Q::Bit<D>),
-) -> (Q::Bit<E>, Q::Bit<E>) {
+    (hi_lt, hi_eq): (Bit<Q, D>, Bit<Q, D>),
+    (lo_lt, lo_eq): (Bit<Q, D>, Bit<Q, D>),
+) -> (Bit<Q, E>, Bit<Q, E>) {
     let eq = q.bit_mul::<D, D, E>(&hi_eq, &lo_eq);
     let lt = q.bit_add(&q.bit_lift::<D, E>(&hi_lt), &q.bit_mul::<D, D, E>(&hi_eq, &lo_lt));
     (lt, eq)
@@ -68,12 +68,12 @@ pub(super) fn add_range_constraints<Q: Qs>(
     wit_off_eq: usize,
     max_shows: ShowCount,
 ) {
-    let lvl1: [(Q::Bit<1>, Q::Bit<1>); SHOW_INDEX_BITS] = core::array::from_fn(|i| {
+    let lvl1: [(Bit<Q, 1>, Bit<Q, 1>); SHOW_INDEX_BITS] = core::array::from_fn(|i| {
         let c = q.witness_bit(8 * wit_off_show_index + i);
         if (max_shows >> i) & 1 == 1 { (q.bit_add_one(&c), c) } else { (q.bit_const::<1>(false), q.bit_add_one(&c)) }
     });
-    let lvl2: [(Q::Bit<2>, Q::Bit<2>); 8] = core::array::from_fn(|i| cmp_pair(q, lvl1[2 * i + 1], lvl1[2 * i]));
-    let lvl4: [(Q::Bit<4>, Q::Bit<4>); 4] = core::array::from_fn(|i| cmp_pair(q, lvl2[2 * i + 1], lvl2[2 * i]));
+    let lvl2: [(Bit<Q, 2>, Bit<Q, 2>); 8] = core::array::from_fn(|i| cmp_pair(q, lvl1[2 * i + 1], lvl1[2 * i]));
+    let lvl4: [(Bit<Q, 4>, Bit<Q, 4>); 4] = core::array::from_fn(|i| cmp_pair(q, lvl2[2 * i + 1], lvl2[2 * i]));
     let (lt_hi, eq_hi) = cmp_pair::<Q, 4, 8>(q, lvl4[3], lvl4[2]);
     let lt_lo = q.bit_add(&q.bit_lift::<4, 8>(&lvl4[1].0), &q.bit_mul::<4, 4, 8>(&lvl4[1].1, &lvl4[0].0));
 

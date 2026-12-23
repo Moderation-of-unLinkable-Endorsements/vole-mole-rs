@@ -15,11 +15,11 @@
 //! Evaluation of a random linear combination of the UOV public map on committed values.
 
 use crate::dst::{Dst, Hash};
-use crate::uov::{M, N, PublicKey, for_each_monomial};
+use crate::uov::{M, N, PublicKey, fold_monomials};
 use crate::voleith::block::Block;
 use crate::voleith::gf128::{EMBED_BASIS, mul};
 use crate::voleith::params::QS_CHALLENGE_BYTES;
-use crate::voleith::qs::Qs;
+use crate::voleith::qs::{Qs, Val};
 
 /// sum_k l[k] * a[k], with l derived from chal2.
 pub struct Combination {
@@ -28,8 +28,8 @@ pub struct Combination {
 }
 
 impl Combination {
-    pub fn new(chal2: &[u8; QS_CHALLENGE_BYTES], dst: &Dst) -> Combination {
-        let mut h = Hash::new(dst);
+    pub fn new(chal2: &[u8; QS_CHALLENGE_BYTES], domain: &Dst) -> Combination {
+        let mut h = Hash::new(domain);
         h.update(chal2);
         let bytes: [u8; 16 * M] = h.finalize();
         Combination::from_coeffs(core::array::from_fn(|k| Block::load(&bytes[16 * k..])))
@@ -68,18 +68,17 @@ impl Combination {
 }
 
 /// sum_k l[k] * P(s)[k], evaluated as sum_i s_i (sum_{j >= i} c_ij s_j).
-pub fn qs_eval_combined_public_map<Q: Qs>(q: &Q, pk: &PublicKey, s: &[Q::Val<1>; N], l: &Combination) -> Q::Val<2> {
+pub fn qs_eval_combined_public_map<Q: Qs>(q: &Q, pk: &PublicKey, s: &[Val<Q, 1>; N], l: &Combination) -> Val<Q, 2> {
     let zero = q.val_const::<1>(Block::ZERO);
-    let mut y = q.val_const::<2>(Block::ZERO);
-    let mut row = zero;
-    let mut cur = 0;
-    for_each_monomial(pk.expanded(), |i, j, coeffs| {
+    let y = q.val_const::<2>(Block::ZERO);
+    let (y, row, cur) = fold_monomials(pk.expanded(), (y, zero, 0usize), |(mut y, mut row, mut cur), i, j, coeffs| {
         if i != cur {
             y = q.val_add(&y, &q.val_mul::<1, 1, 2>(&s[cur], &row));
             row = zero;
             cur = i;
         }
         row = q.val_add(&row, &q.val_scale(l.combine(coeffs), &s[j]));
+        (y, row, cur)
     });
     q.val_add(&y, &q.val_mul::<1, 1, 2>(&s[cur], &row))
 }

@@ -35,7 +35,7 @@ impl Params<32> for Small {
     const COMMITTED_STATES: &'static [usize] = &[7];
     const QS_DEGREE: usize = 32;
 
-    fn qs_keccak<Q: Qs>(q: &mut Q, state: &[Q::Bit<1>], wit_off: usize, n_out: usize) -> Vec<Q::Bit<32>> {
+    fn qs_keccak<Q: Qs>(q: &mut Q, state: &[Bit<Q, 1>], wit_off: usize, n_out: usize) -> Vec<Bit<Q, 32>> {
         // Segment 0: 4 forward (degree 16), 3 backward (degree 27).
         let s7 = load_state(q, 8 * wit_off);
         {

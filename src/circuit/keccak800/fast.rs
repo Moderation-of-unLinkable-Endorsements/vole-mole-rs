@@ -20,7 +20,7 @@ impl Params<8> for Fast {
     const COMMITTED_STATES: &'static [usize] = &[5, 9];
     const QS_DEGREE: usize = 9;
 
-    fn qs_keccak<Q: Qs>(q: &mut Q, state: &[Q::Bit<1>], wit_off: usize, n_out: usize) -> Vec<Q::Bit<8>> {
+    fn qs_keccak<Q: Qs>(q: &mut Q, state: &[Bit<Q, 1>], wit_off: usize, n_out: usize) -> Vec<Bit<Q, 8>> {
         // Segment 0: 3 forward, 2 backward.
         let s5 = load_state(q, 8 * wit_off);
         {

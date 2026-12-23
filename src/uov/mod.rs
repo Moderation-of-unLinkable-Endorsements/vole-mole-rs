@@ -131,7 +131,7 @@ impl PublicKey {
         eval::<Native>(&self.expanded, preimage)
     }
 
-    /// The expanded public map in pqov's layout (see [`for_each_monomial`]).
+    /// The expanded public map in pqov's layout (see [`fold_monomials`]).
     pub fn expanded(&self) -> &[u8] {
         &self.expanded
     }
@@ -142,34 +142,44 @@ impl PublicKey {
     }
 }
 
-/// Call `f(i, j, coeffs)` for each monomial x_i * x_j (i <= j) of the public map P, where `coeffs`
-/// holds the coefficients of the monomial in each of the M components of P.
+/// Fold `f(acc, i, j, coeffs)` over each monomial x_i * x_j (i <= j) of the public map P, where
+/// `coeffs` holds the coefficients of the monomial in each of the M components of P.
 ///
 /// Monomials are visited in increasing order of i. The expanded public map is laid out as three
 /// blocks, stored one after the other and each row by row: P1 (vinegar x vinegar, upper
 /// triangular), P2 (vinegar x oil), and P3 (oil x oil, upper triangular).
-pub fn for_each_monomial(pk: &[u8], mut f: impl FnMut(usize, usize, &[u8; M])) {
+pub fn fold_monomials<S>(pk: &[u8], mut acc: S, mut f: impl FnMut(S, usize, usize, &[u8; M]) -> S) -> S {
     assert_eq!(pk.len(), EXPANDED_PUBLIC_KEY_BYTES);
-    let coeffs = |off: usize| -> &[u8; M] { pk[off..off + M].try_into().unwrap() };
     let mut p1 = 0;
     let mut p2 = P1_BYTES;
     let mut p3 = P1_BYTES + P2_BYTES;
     for i in 0..V {
         for j in i..V {
-            f(i, j, coeffs(p1));
+            let c: [u8; M] = pk[p1..p1 + M].try_into().unwrap();
+            acc = f(acc, i, j, &c);
             p1 += M;
         }
         for j in V..N {
-            f(i, j, coeffs(p2));
+            let c: [u8; M] = pk[p2..p2 + M].try_into().unwrap();
+            acc = f(acc, i, j, &c);
             p2 += M;
         }
     }
     for i in V..N {
         for j in i..N {
-            f(i, j, coeffs(p3));
+            let c: [u8; M] = pk[p3..p3 + M].try_into().unwrap();
+            acc = f(acc, i, j, &c);
             p3 += M;
         }
     }
+    acc
+}
+
+/// Call `f(i, j, coeffs)` for each monomial x_i * x_j (i <= j) of the public map P, where `coeffs`
+/// holds the coefficients of the monomial in each of the M components of P.
+#[cfg(test)]
+pub fn for_each_monomial(pk: &[u8], mut f: impl FnMut(usize, usize, &[u8; M])) {
+    fold_monomials(pk, (), |(), i, j, c| f(i, j, c));
 }
 
 // Layout helpers.

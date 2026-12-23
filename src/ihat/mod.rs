@@ -111,7 +111,7 @@ use crate::uov::{self, M, N, Preimage};
 use crate::voleith::block::Block;
 use crate::voleith::hash::Shake128;
 use crate::voleith::params::QS_CHALLENGE_BYTES;
-use crate::voleith::qs::Qs;
+use crate::voleith::qs::{Bit, Qs, Val};
 use crate::voleith::{self, PROVE_SEED_BYTES, ProveSeed, Relation};
 use crate::{read_array, write_slice};
 use rand_core::CryptoRng;
@@ -287,18 +287,19 @@ fn encode_selector(b: &mut [u8], num_anchors: usize, i: usize) {
 
 /// Constrain the selector of the issuing Anchor among `num_anchors > 0` to be one-hot. Returns the
 /// first `num_anchors` selector bits.
-fn add_selector_constraints<Q: Qs>(q: &mut Q, num_anchors: usize, wit_off_b: usize) -> Vec<Q::Bit<1>> {
-    let mut b: Vec<Q::Bit<1>> =
-        (0..8 * selector_bytes(num_anchors)).map(|u| q.witness_bit(8 * wit_off_b + u)).collect();
-    for (u, bu) in b.iter().enumerate() {
-        if u < num_anchors {
-            q.add_bit_constraint(bu);
-        } else {
-            let v = q.bit_to_val(bu);
-            q.add_constraint::<1>(&v);
-        }
+fn add_selector_constraints<Q: Qs>(q: &mut Q, num_anchors: usize, wit_off_b: usize) -> Vec<Bit<Q, 1>> {
+    let total_bits = 8 * selector_bytes(num_anchors);
+    let mut b: Vec<Bit<Q, 1>> = Vec::with_capacity(num_anchors);
+    for u in 0..num_anchors {
+        let bu = q.witness_bit(8 * wit_off_b + u);
+        q.add_bit_constraint(&bu);
+        b.push(bu);
     }
-    b.truncate(num_anchors);
+    for u in num_anchors..total_bits {
+        let bu = q.witness_bit(8 * wit_off_b + u);
+        let v = q.bit_to_val(&bu);
+        q.add_constraint::<1>(&v);
+    }
     let mut pre = b[0];
     for u in 0..num_anchors - 1 {
         let p = q.bit_mul::<1, 1, 2>(&pre, &b[u + 1]);
@@ -317,14 +318,14 @@ fn add_selector_constraints<Q: Qs>(q: &mut Q, num_anchors: usize, wit_off_b: usi
 fn add_signature_constraint<Q: Qs>(
     q: &mut Q,
     anchors: &[&uov::PublicKey],
-    b: &[Q::Bit<1>],
+    b: &[Bit<Q, 1>],
     wit_off_s: usize,
-    out: &[Q::Bit<OUTPUT_DEGREE>],
+    out: &[Bit<Q, OUTPUT_DEGREE>],
     chal2: &[u8; QS_CHALLENGE_BYTES],
     dst: &Dst,
 ) {
     let l = Combination::new(chal2, dst);
-    let s: [Q::Val<1>; N] = core::array::from_fn(|i| q.witness_byte(wit_off_s + i));
+    let s: [Val<Q, 1>; N] = core::array::from_fn(|i| q.witness_byte(wit_off_s + i));
     let mut lq = q.val_const::<3>(Block::ZERO);
     for (u, vk) in anchors.iter().enumerate() {
         let lp = qs_eval_combined_public_map(q, vk, &s, &l);
@@ -364,8 +365,8 @@ impl RedeemInstance<'_> {
 
 // Endorsements and Anchor Sets.
 
-fn xof(dst: &Dst, seed: &Seed) -> Shake128 {
-    let mut h = Hash::new(dst);
+fn xof(domain: &Dst, seed: &Seed) -> Shake128 {
+    let mut h = Hash::new(domain);
     h.update(seed);
     h.xof()
 }

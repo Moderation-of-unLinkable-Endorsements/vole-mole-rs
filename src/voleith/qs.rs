@@ -25,52 +25,71 @@ use crate::voleith::block::Block;
 use crate::voleith::gf128::{EMBED_BASIS, HashKey, Hasher, Wide, mul};
 use crate::voleith::params::MAX_QS_DEGREE;
 
-pub trait Qs {
-    type Bit<const D: usize>: Copy;
-    type Val<const D: usize>: Copy;
+/// Degree-`D` committed bit wire: `M = Block` for the prover, `M = ()` (zero-sized) for the verifier.
+#[derive(Clone, Copy)]
+pub struct QsBit<M, const D: usize> {
+    pub mac: [M; D],
+    /// Prover: all ones if the bit is set. Verifier: evaluation at `Delta`.
+    pub v: Block,
+}
 
-    fn witness_bit(&self, i: usize) -> Self::Bit<1>;
-    fn bit_const<const D: usize>(&self, b: bool) -> Self::Bit<D>;
-    fn bit_add<const D: usize>(&self, a: &Self::Bit<D>, b: &Self::Bit<D>) -> Self::Bit<D>;
-    fn bit_add_one<const D: usize>(&self, a: &Self::Bit<D>) -> Self::Bit<D>;
-    fn bit_lift<const D: usize, const E: usize>(&self, a: &Self::Bit<D>) -> Self::Bit<E>;
+/// Degree-`D` committed field wire: `M = Block` for the prover, `M = ()` (zero-sized) for the verifier.
+#[derive(Clone, Copy)]
+pub struct QsVal<M, const D: usize> {
+    /// Coefficients `0..D` (zero-sized for the verifier).
+    pub c: [M; D],
+    /// Prover: coefficient `D` (the value). Verifier: evaluation at `Delta`.
+    pub top: Block,
+}
+
+pub type Bit<Q, const D: usize> = QsBit<<Q as Qs>::Mac, D>;
+pub type Val<Q, const D: usize> = QsVal<<Q as Qs>::Mac, D>;
+
+pub trait Qs {
+    type Mac: Copy;
+
+    fn witness_bit(&self, i: usize) -> QsBit<Self::Mac, 1>;
+    fn bit_const<const D: usize>(&self, b: bool) -> QsBit<Self::Mac, D>;
+    fn bit_add<const D: usize>(&self, a: &QsBit<Self::Mac, D>, b: &QsBit<Self::Mac, D>) -> QsBit<Self::Mac, D>;
+    fn bit_add_one<const D: usize>(&self, a: &QsBit<Self::Mac, D>) -> QsBit<Self::Mac, D>;
+    fn bit_lift<const D: usize, const E: usize>(&self, a: &QsBit<Self::Mac, D>) -> QsBit<Self::Mac, E>;
     fn bit_mul<const A: usize, const B: usize, const C: usize>(
         &self,
-        a: &Self::Bit<A>,
-        b: &Self::Bit<B>,
-    ) -> Self::Bit<C>;
-    fn bit_to_val<const D: usize>(&self, a: &Self::Bit<D>) -> Self::Val<D>;
+        a: &QsBit<Self::Mac, A>,
+        b: &QsBit<Self::Mac, B>,
+    ) -> QsBit<Self::Mac, C>;
+    fn bit_to_val<const D: usize>(&self, a: &QsBit<Self::Mac, D>) -> QsVal<Self::Mac, D>;
     fn bit_val_mul<const A: usize, const B: usize, const C: usize>(
         &self,
-        a: &Self::Bit<A>,
-        b: &Self::Val<B>,
-    ) -> Self::Val<C>;
+        a: &QsBit<Self::Mac, A>,
+        b: &QsVal<Self::Mac, B>,
+    ) -> QsVal<Self::Mac, C>;
 
-    fn val_const<const D: usize>(&self, c: Block) -> Self::Val<D>;
-    fn val_add<const D: usize>(&self, a: &Self::Val<D>, b: &Self::Val<D>) -> Self::Val<D>;
-    fn val_lift<const D: usize, const E: usize>(&self, a: &Self::Val<D>) -> Self::Val<E>;
+    fn val_const<const D: usize>(&self, c: Block) -> QsVal<Self::Mac, D>;
+    fn val_add<const D: usize>(&self, a: &QsVal<Self::Mac, D>, b: &QsVal<Self::Mac, D>) -> QsVal<Self::Mac, D>;
+    fn val_lift<const D: usize, const E: usize>(&self, a: &QsVal<Self::Mac, D>) -> QsVal<Self::Mac, E>;
     fn val_mul<const A: usize, const B: usize, const C: usize>(
         &self,
-        a: &Self::Val<A>,
-        b: &Self::Val<B>,
-    ) -> Self::Val<C>;
+        a: &QsVal<Self::Mac, A>,
+        b: &QsVal<Self::Mac, B>,
+    ) -> QsVal<Self::Mac, C>;
     /// Multiply by a public constant.
-    fn val_scale<const D: usize>(&self, c: Block, a: &Self::Val<D>) -> Self::Val<D>;
+    fn val_scale<const D: usize>(&self, c: Block, a: &QsVal<Self::Mac, D>) -> QsVal<Self::Mac, D>;
 
     /// Combine 8 bits into an element of the GF(256) subfield, bit j being the coefficient of x^j.
-    fn combine8<const D: usize>(&self, bits: &[Self::Bit<D>; 8]) -> Self::Val<D>;
+    fn combine8<const D: usize>(&self, bits: &[QsBit<Self::Mac, D>; 8]) -> QsVal<Self::Mac, D>;
 
     /// Add the constraint x = 0.
-    fn add_constraint<const D: usize>(&mut self, x: &Self::Val<D>);
+    fn add_constraint<const D: usize>(&mut self, x: &QsVal<Self::Mac, D>);
 
     /// Load witness bits 8i..8i+8 and combine them.
-    fn witness_byte(&self, i: usize) -> Self::Val<1> {
-        let bits: [Self::Bit<1>; 8] = core::array::from_fn(|j| self.witness_bit(8 * i + j));
+    fn witness_byte(&self, i: usize) -> QsVal<Self::Mac, 1> {
+        let bits: [QsBit<Self::Mac, 1>; 8] = core::array::from_fn(|j| self.witness_bit(8 * i + j));
         self.combine8(&bits)
     }
 
     /// Add the constraint x (x + 1) = 0.
-    fn add_bit_constraint(&mut self, x: &Self::Bit<1>) {
+    fn add_bit_constraint(&mut self, x: &QsBit<Self::Mac, 1>) {
         let y = self.bit_add_one(x);
         let p = self.bit_mul::<1, 1, 2>(x, &y);
         let v = self.bit_to_val(&p);
@@ -175,20 +194,8 @@ fn parse_challenge(chal: &[u8]) -> (Block, Block, Block, Block) {
 
 // Prover.
 
-#[derive(Clone, Copy)]
-pub struct PBit<const D: usize> {
-    pub mac: [Block; D],
-    /// All ones if the bit is set.
-    pub v: Block,
-}
-
-#[derive(Clone, Copy)]
-pub struct PVal<const D: usize> {
-    /// Coefficients 0..D.
-    pub c: [Block; D],
-    /// Coefficient D, the value.
-    pub top: Block,
-}
+pub type PBit<const D: usize> = QsBit<Block, D>;
+pub type PVal<const D: usize> = QsVal<Block, D>;
 
 pub struct Prover<'a> {
     witness: &'a [u8],
@@ -247,8 +254,7 @@ fn poly_mul_into<const C: usize>(a: &[Block], b: &[Block], acc: &mut [Wide; C]) 
 const ONE: Block = Block::from_u128_const(1);
 
 impl Qs for Prover<'_> {
-    type Bit<const D: usize> = PBit<D>;
-    type Val<const D: usize> = PVal<D>;
+    type Mac = Block;
 
     #[inline(always)]
     fn witness_bit(&self, i: usize) -> PBit<1> {
@@ -427,96 +433,108 @@ impl<'a> Verifier<'a> {
     }
 }
 
+pub type VBit<const D: usize> = QsBit<(), D>;
+pub type VVal<const D: usize> = QsVal<(), D>;
+
+#[inline(always)]
+pub(crate) fn vbit<const D: usize>(v: Block) -> VBit<D> {
+    QsBit { mac: [(); D], v }
+}
+
+#[inline(always)]
+pub(crate) fn vval<const D: usize>(top: Block) -> VVal<D> {
+    QsVal { c: [(); D], top }
+}
+
 impl Qs for Verifier<'_> {
-    type Bit<const D: usize> = Block;
-    type Val<const D: usize> = Block;
+    type Mac = ();
 
     #[inline(always)]
-    fn witness_bit(&self, i: usize) -> Block {
-        self.keys[i]
+    fn witness_bit(&self, i: usize) -> VBit<1> {
+        vbit(self.keys[i])
     }
 
     #[inline(always)]
-    fn bit_const<const D: usize>(&self, b: bool) -> Block {
+    fn bit_const<const D: usize>(&self, b: bool) -> VBit<D> {
         const { assert!(D <= MAX_QS_DEGREE) };
-        self.delta_pow[D] & Block::mask(b as u64)
+        vbit(self.delta_pow[D] & Block::mask(b as u64))
     }
 
     #[inline(always)]
-    fn bit_add<const D: usize>(&self, a: &Block, b: &Block) -> Block {
-        *a ^ *b
+    fn bit_add<const D: usize>(&self, a: &VBit<D>, b: &VBit<D>) -> VBit<D> {
+        vbit(a.v ^ b.v)
     }
 
     #[inline(always)]
-    fn bit_add_one<const D: usize>(&self, a: &Block) -> Block {
+    fn bit_add_one<const D: usize>(&self, a: &VBit<D>) -> VBit<D> {
         const { assert!(D <= MAX_QS_DEGREE) };
-        *a ^ self.delta_pow[D]
+        vbit(a.v ^ self.delta_pow[D])
     }
 
     #[inline(always)]
-    fn bit_lift<const D: usize, const E: usize>(&self, a: &Block) -> Block {
+    fn bit_lift<const D: usize, const E: usize>(&self, a: &VBit<D>) -> VBit<E> {
         const { assert!(E >= D && E - D <= MAX_QS_DEGREE) };
-        if E == D { *a } else { mul(*a, self.delta_pow[E - D]) }
+        vbit(if E == D { a.v } else { mul(a.v, self.delta_pow[E - D]) })
     }
 
     #[inline(always)]
-    fn bit_mul<const A: usize, const B: usize, const C: usize>(&self, a: &Block, b: &Block) -> Block {
+    fn bit_mul<const A: usize, const B: usize, const C: usize>(&self, a: &VBit<A>, b: &VBit<B>) -> VBit<C> {
         const { assert!(C == A + B) };
-        mul(*a, *b)
+        vbit(mul(a.v, b.v))
     }
 
     #[inline(always)]
-    fn bit_to_val<const D: usize>(&self, a: &Block) -> Block {
-        *a
+    fn bit_to_val<const D: usize>(&self, a: &VBit<D>) -> VVal<D> {
+        vval(a.v)
     }
 
     #[inline(always)]
-    fn bit_val_mul<const A: usize, const B: usize, const C: usize>(&self, a: &Block, b: &Block) -> Block {
+    fn bit_val_mul<const A: usize, const B: usize, const C: usize>(&self, a: &VBit<A>, b: &VVal<B>) -> VVal<C> {
         const { assert!(C == A + B) };
-        mul(*a, *b)
+        vval(mul(a.v, b.top))
     }
 
     #[inline(always)]
-    fn val_const<const D: usize>(&self, c: Block) -> Block {
+    fn val_const<const D: usize>(&self, c: Block) -> VVal<D> {
         const { assert!(D <= MAX_QS_DEGREE) };
-        if D == 0 { c } else { mul(c, self.delta_pow[D]) }
+        vval(if D == 0 { c } else { mul(c, self.delta_pow[D]) })
     }
 
     #[inline(always)]
-    fn val_add<const D: usize>(&self, a: &Block, b: &Block) -> Block {
-        *a ^ *b
+    fn val_add<const D: usize>(&self, a: &VVal<D>, b: &VVal<D>) -> VVal<D> {
+        vval(a.top ^ b.top)
     }
 
     #[inline(always)]
-    fn val_lift<const D: usize, const E: usize>(&self, a: &Block) -> Block {
+    fn val_lift<const D: usize, const E: usize>(&self, a: &VVal<D>) -> VVal<E> {
         const { assert!(E >= D && E - D <= MAX_QS_DEGREE) };
-        if E == D { *a } else { mul(*a, self.delta_pow[E - D]) }
+        vval(if E == D { a.top } else { mul(a.top, self.delta_pow[E - D]) })
     }
 
     #[inline(always)]
-    fn val_mul<const A: usize, const B: usize, const C: usize>(&self, a: &Block, b: &Block) -> Block {
+    fn val_mul<const A: usize, const B: usize, const C: usize>(&self, a: &VVal<A>, b: &VVal<B>) -> VVal<C> {
         const { assert!(C == A + B) };
-        mul(*a, *b)
+        vval(mul(a.top, b.top))
     }
 
     #[inline(always)]
-    fn val_scale<const D: usize>(&self, c: Block, a: &Block) -> Block {
-        mul(c, *a)
+    fn val_scale<const D: usize>(&self, c: Block, a: &VVal<D>) -> VVal<D> {
+        vval(mul(c, a.top))
     }
 
     #[inline(always)]
-    fn combine8<const D: usize>(&self, bits: &[Block; 8]) -> Block {
-        let mut acc = Wide::from(bits[0]);
+    fn combine8<const D: usize>(&self, bits: &[VBit<D>; 8]) -> VVal<D> {
+        let mut acc = Wide::from(bits[0].v);
         for j in 1..8 {
-            acc.add_mul(bits[j], EMBED_BASIS[j]);
+            acc.add_mul(bits[j].v, EMBED_BASIS[j]);
         }
-        acc.reduce()
+        vval(acc.reduce())
     }
 
     #[inline(always)]
-    fn add_constraint<const D: usize>(&mut self, x: &Block) {
+    fn add_constraint<const D: usize>(&mut self, x: &VVal<D>) {
         assert!(D <= self.degree, "constraint degree exceeds the relation's QuickSilver degree");
-        let y = if D == self.degree { *x } else { mul(*x, self.delta_pow[self.degree - D]) };
+        let y = if D == self.degree { x.top } else { mul(x.top, self.delta_pow[self.degree - D]) };
         self.h.update(&self.k, y);
         self.h64.update(&self.k64, y);
     }
@@ -535,12 +553,12 @@ mod tests {
             qs.add_bit_constraint(&b);
         }
         if degree >= 32 {
-            let l1: [Q::Bit<1>; 32] = core::array::from_fn(|i| qs.witness_bit(i));
-            let l2: [Q::Bit<2>; 16] = core::array::from_fn(|i| qs.bit_mul(&l1[2 * i], &l1[2 * i + 1]));
-            let l4: [Q::Bit<4>; 8] = core::array::from_fn(|i| qs.bit_mul(&l2[2 * i], &l2[2 * i + 1]));
-            let l8: [Q::Bit<8>; 4] = core::array::from_fn(|i| qs.bit_mul(&l4[2 * i], &l4[2 * i + 1]));
-            let l16: [Q::Bit<16>; 2] = core::array::from_fn(|i| qs.bit_mul(&l8[2 * i], &l8[2 * i + 1]));
-            let l32: Q::Bit<32> = qs.bit_mul(&l16[0], &l16[1]);
+            let l1: [Bit<Q, 1>; 32] = core::array::from_fn(|i| qs.witness_bit(i));
+            let l2: [Bit<Q, 2>; 16] = core::array::from_fn(|i| qs.bit_mul(&l1[2 * i], &l1[2 * i + 1]));
+            let l4: [Bit<Q, 4>; 8] = core::array::from_fn(|i| qs.bit_mul(&l2[2 * i], &l2[2 * i + 1]));
+            let l8: [Bit<Q, 8>; 4] = core::array::from_fn(|i| qs.bit_mul(&l4[2 * i], &l4[2 * i + 1]));
+            let l16: [Bit<Q, 16>; 2] = core::array::from_fn(|i| qs.bit_mul(&l8[2 * i], &l8[2 * i + 1]));
+            let l32: Bit<Q, 32> = qs.bit_mul(&l16[0], &l16[1]);
             let err = qs.bit_add(&l32, &qs.bit_const::<32>(true));
             qs.add_constraint::<32>(&qs.bit_to_val(&err));
         }
