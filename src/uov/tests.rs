@@ -21,9 +21,7 @@ fn hex(b: &[u8]) -> String {
 }
 
 fn hash_hex(b: &[u8]) -> String {
-    let mut h = [0u8; 32];
-    shake256(&[b], &mut h);
-    hex(&h)
+    hex(&digest::<PUBLIC_KEY_DIGEST_BYTES>(b))
 }
 
 struct Kat {
@@ -74,18 +72,12 @@ fn kat_x() -> Preimage {
     core::array::from_fn(|i| (i * 13 + 5) as u8)
 }
 
-/// Hash of pqov's sk_t: sk_seed || O || P1 || S.
-fn sk_hash(sk: &SecretKey, pk: &PublicKey) -> String {
-    let mut h = [0u8; 32];
-    shake256(&[&sk.sk_seed, &sk.o[..], &pk.expanded[..P1_BYTES], &sk.s], &mut h);
-    hex(&h)
-}
-
-fn check_kats<B: Backend>() {
+#[test]
+fn uov_kat() {
     for kat in kats() {
-        let (sk, key_pair_pk) = keygen::<B>(&kat.seed);
+        let (sk, key_pair_pk) = key_pair(&kat.seed);
         assert_eq!(hash_hex(key_pair_pk.bytes()), kat.cpk);
-        assert_eq!(sk_hash(&sk, &key_pair_pk), kat.sk);
+        assert_eq!(hash_hex(sk.inner.as_bytes()), kat.sk);
         assert_eq!(hash_hex(key_pair_pk.expanded()), kat.epk);
         let pk = PublicKey::new(key_pair_pk.bytes());
         assert_eq!(pk.digest(), key_pair_pk.digest());
@@ -93,22 +85,12 @@ fn check_kats<B: Backend>() {
         assert_eq!(hex(pk.digest()), kat.cpk);
         for (t, expected) in kat.preimages.iter().enumerate() {
             let target = kat_target(t);
-            let w = derive_preimage::<B>(&sk, &pk, &target).unwrap();
+            let w = sk.derive_preimage(&target).unwrap();
             assert_eq!(hex(&w), *expected);
-            assert_eq!(eval::<B>(pk.expanded(), &w), target);
+            assert_eq!(pk.eval(&w), target);
         }
-        assert_eq!(hex(&eval::<B>(pk.expanded(), &kat_x())), kat.eval_x);
+        assert_eq!(hex(&pk.eval(&kat_x())), kat.eval_x);
     }
-}
-
-#[test]
-fn uov_kat_native() {
-    check_kats::<Native>();
-}
-
-#[test]
-fn uov_kat_soft() {
-    check_kats::<soft::Soft>();
 }
 
 #[test]
@@ -120,9 +102,10 @@ fn uov_public_api() {
     assert_eq!(pk.bytes(), key_pair_pk.bytes());
     assert_eq!(pk.expanded(), key_pair_pk.expanded());
     assert_eq!(pk.digest(), key_pair_pk.digest());
+    assert_eq!(&sk.inner.compressed_public_key()[..], &key_pair_pk.bytes()[..]);
     for t in 0..8u8 {
         let target = [t; M];
-        let w = sk.derive_preimage(&pk, &target).unwrap();
+        let w = sk.derive_preimage(&target).unwrap();
         assert_eq!(pk.eval(&w), target);
     }
 }
@@ -144,19 +127,14 @@ fn uov_for_each_monomial_matches_eval() {
     assert_eq!(y, pk.eval(&x));
 }
 
-#[test]
-fn uov_gf_inv() {
-    assert_eq!(gf_inv::<Native>(0), 0);
-    for a in 1..=255u8 {
-        assert_eq!(gf_mul(a, gf_inv::<Native>(a)), 1);
-        assert_eq!(gf_inv::<soft::Soft>(a), gf_inv::<Native>(a));
+fn gf_mul(a: u8, b: u8) -> u8 {
+    let mut r = 0u8;
+    let mut a = a;
+    for i in 0..8 {
+        r ^= a & 0u8.wrapping_sub((b >> i) & 1);
+        a = (a << 1) ^ ((a >> 7) * 0x1b);
     }
-}
-
-#[test]
-fn uov_solve_singular() {
-    let l = [0u8; O * M];
-    assert!(solve::<Native>(&l, &[1; M]).is_none());
+    r
 }
 
 /// Timings: `cargo test --release uov_bench -- --ignored --nocapture`
@@ -180,19 +158,6 @@ fn uov_bench() {
         black_box(PublicKey::new(black_box(pk.bytes())));
     }
     let expand_t = t0.elapsed() / iters;
-    let seed16: [u8; 16] = pk.bytes()[..16].try_into().unwrap();
-    let mut buf = vec![0u8; P1_BYTES + P2_BYTES];
-    let t0 = Instant::now();
-    for _ in 0..iters {
-        expand_p1p2(black_box(&seed16), black_box(&mut buf));
-    }
-    let aes_t = t0.elapsed() / iters;
-    let t0 = Instant::now();
-    let mut h = [0u8; 32];
-    for _ in 0..iters {
-        shake256(&[black_box(&pk.bytes()[..])], &mut h);
-    }
-    let shake_t = t0.elapsed() / iters;
     let iters2 = 5000;
     let mut target = [0u8; M];
     let mut w = [0u8; N];
@@ -200,7 +165,7 @@ fn uov_bench() {
     for i in 0..iters2 {
         target[0] = i as u8;
         target[1] = (i >> 8) as u8;
-        w = black_box(sk.derive_preimage(&pk, black_box(&target)).unwrap());
+        w = black_box(sk.derive_preimage(black_box(&target)).unwrap());
     }
     let derive_t = t0.elapsed() / iters2;
     let t0 = Instant::now();
@@ -211,8 +176,6 @@ fn uov_bench() {
     let eval_t = t0.elapsed() / iters2;
     println!("keygen (incl. digest)    {keygen_t:?}");
     println!("expand_pk (incl. digest) {expand_t:?}");
-    println!("  aes p1p2               {aes_t:?}");
-    println!("  shake256(cpk)          {shake_t:?}");
     println!("derive_preimage          {derive_t:?}");
     println!("eval                     {eval_t:?}");
 }

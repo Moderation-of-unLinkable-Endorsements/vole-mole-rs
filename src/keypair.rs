@@ -64,7 +64,7 @@ macro_rules! define_keypair {
                 &self,
                 target: &$crate::uov::Target,
             ) -> Result<$crate::uov::Preimage, $crate::uov::Error> {
-                self.sk.derive_preimage(&self.pk.0, target)
+                self.sk.derive_preimage(target)
             }
         }
 
