@@ -11,7 +11,9 @@ aes = "0.9.4"
 hybrid-array = "0.4"
 keccak = { version = "0.2.2", features = ["parallel"] }
 rand_core = "0.10.1"
+shake = "0.1.0"
 subtle = { version = "2.6", default-features = false, features = ["core_hint_black_box"] }
+uov-signatures = "0.9.9"
 
 [dev-dependencies]
 criterion = { version = "0.7", default-features = false }

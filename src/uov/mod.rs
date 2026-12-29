@@ -12,30 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! UOV OV(256,119,45) with compressed public keys (pqov's `uov-Ip-pkc`).
-//!
-//! A port of the parts of pqov used by `src/uov/uov.cpp`: key generation from a seed, public key
-//! expansion, preimage derivation (`ov_derive_preimage`), and constant-time evaluation of the
-//! public map (`ov_publicmap_ct`). Outputs are byte-identical to pqov, except that preimage
-//! derivation uses this crate's domain separation tag (see `crate::dst`).
-//!
-//! [`SecretKey::derive_preimage`] signs whatever target it's given, so it's a building block for
-//! the protocols in this crate, not a signing API. The protocols wrap these keys in their own key
-//! types, so that a key can only be used with one protocol.
+//! UOV OV(256,119,45) with compressed public keys.
 
 #![allow(clippy::needless_range_loop)]
 
-mod backend;
-mod keygen;
-mod map;
-mod preimage;
-mod symmetric;
-
-use backend::*;
-use keygen::*;
-use map::*;
-use preimage::*;
-use symmetric::*;
+use crate::dst::uov::PREIMAGE as PREIMAGE_DST;
+use shake::Shake256;
+use shake::digest::{ExtendableOutput, Update};
+use uov_signatures::hazmat;
 
 /// Number of variables (preimage length).
 pub const N: usize = 119;
@@ -45,6 +29,10 @@ pub const M: usize = 45;
 pub const V: usize = N - M;
 
 pub const SECRET_KEY_BYTES: usize = 32;
+const PK_SEED_BYTES: usize = 16;
+const P1_BYTES: usize = M * V * (V + 1) / 2;
+const P2_BYTES: usize = M * V * M;
+const P3_BYTES: usize = M * M * (M + 1) / 2;
 pub const PUBLIC_KEY_BYTES: usize = PK_SEED_BYTES + P3_BYTES;
 /// Size of the expanded public map: `M` coefficients for each monomial x_i * x_j with i <= j.
 pub const EXPANDED_PUBLIC_KEY_BYTES: usize = M * N * (N + 1) / 2;
@@ -52,13 +40,6 @@ pub const PUBLIC_KEY_DIGEST_BYTES: usize = 32;
 
 pub type Target = [u8; M];
 pub type Preimage = [u8; N];
-
-const O: usize = M;
-const PK_SEED_BYTES: usize = 16;
-const P1_BYTES: usize = M * V * (V + 1) / 2;
-const P2_BYTES: usize = M * V * O;
-const P3_BYTES: usize = M * O * (O + 1) / 2;
-const MAX_ATTEMPT_VINEGAR: usize = 256;
 
 pub const VERSION: u8 = 0;
 
@@ -79,46 +60,44 @@ impl std::error::Error for Error {}
 
 /// An expanded secret key.
 pub struct SecretKey {
-    sk_seed: [u8; SECRET_KEY_BYTES],
-    /// The secret oil space, column-major: column j (oil variable j) is `o[j * V..(j + 1) * V]`.
-    o: Box<[u8; V * O]>,
-    /// S = (P1 + P1^T) O + P2, in the layout of P2.
-    s: Box<[u8]>,
+    inner: uov_signatures::SecretKey,
 }
 
-/// Expand the key pair from the compact secret key (pqov's `generate_keypair_pkc`).
+/// Expand the key pair from the compact secret key.
 pub fn key_pair(bytes: &[u8; SECRET_KEY_BYTES]) -> (SecretKey, PublicKey) {
-    keygen::<Native>(bytes)
+    let (inner_pk, inner_sk) = uov_signatures::UOV_IP.keypair_from_seed(bytes);
+    let mut compressed = Box::new([0u8; PUBLIC_KEY_BYTES]);
+    compressed[..PK_SEED_BYTES].copy_from_slice(&digest::<PK_SEED_BYTES>(bytes));
+    compressed[PK_SEED_BYTES..].copy_from_slice(&inner_pk.as_bytes()[P1_BYTES + P2_BYTES..]);
+    let digest = digest(&compressed[..]);
+    (SecretKey { inner: inner_sk }, PublicKey { bytes: compressed, inner: inner_pk, digest })
 }
 
 impl SecretKey {
-    /// Derive the preimage of the given target under the key pair's public key `pk`, i.e.,
-    /// P(preimage) = target, where P is the public map (pqov's `ov_derive_preimage`).
+    /// Derive the preimage of the given target under the key pair's public key, i.e.,
+    /// P(preimage) = target, where P is the public map.
     ///
     /// WARNING: This can be used to construct a UOV signature for any message. The secret key must
     /// not be reused for applications that require full UOV signatures.
-    pub fn derive_preimage(&self, pk: &PublicKey, target: &Target) -> Result<Preimage, Error> {
-        derive_preimage::<Native>(self, pk, target)
+    pub fn derive_preimage(&self, target: &Target) -> Result<Preimage, Error> {
+        let w = hazmat::derive_preimage(&self.inner, target, &PREIMAGE_DST).map_err(|_| Error)?;
+        w.try_into().map_err(|_| Error)
     }
 }
 
 /// An expanded public key.
 pub struct PublicKey {
     bytes: Box<[u8; PUBLIC_KEY_BYTES]>,
-    expanded: Box<[u8]>,
+    inner: uov_signatures::PublicKey,
     digest: [u8; PUBLIC_KEY_DIGEST_BYTES],
 }
 
 impl PublicKey {
-    /// Expand the compressed public key (pqov's `expand_pk`).
+    /// Expand the compressed public key.
     pub fn new(bytes: &[u8; PUBLIC_KEY_BYTES]) -> Self {
-        let mut expanded = vec![0u8; EXPANDED_PUBLIC_KEY_BYTES].into_boxed_slice();
-        let seed: &[u8; PK_SEED_BYTES] = bytes[..PK_SEED_BYTES].try_into().unwrap();
-        expand_p1p2(seed, &mut expanded[..P1_BYTES + P2_BYTES]);
-        expanded[P1_BYTES + P2_BYTES..].copy_from_slice(&bytes[PK_SEED_BYTES..]);
-        let mut digest = [0u8; PUBLIC_KEY_DIGEST_BYTES];
-        shake256(&[bytes], &mut digest);
-        Self { bytes: bytes.to_vec().into_boxed_slice().try_into().unwrap(), expanded, digest }
+        let inner = uov_signatures::PublicKey::from_bytes(&uov_signatures::UOV_IP, bytes)
+            .expect("compressed UOV public key has the wrong length");
+        Self { bytes: Box::new(*bytes), inner, digest: digest(bytes) }
     }
 
     /// The compressed public key.
@@ -126,14 +105,18 @@ impl PublicKey {
         &self.bytes
     }
 
-    /// Evaluate the public map P at `preimage` in constant time (pqov's `ov_publicmap_ct`).
+    /// Evaluate the public map P at `preimage` in constant time.
     pub fn eval(&self, preimage: &Preimage) -> Target {
-        eval::<Native>(&self.expanded, preimage)
+        self.inner
+            .eval(preimage)
+            .expect("preimage has the wrong length")
+            .try_into()
+            .expect("target has the wrong length")
     }
 
     /// The expanded public map in pqov's layout (see [`for_each_monomial`]).
     pub fn expanded(&self) -> &[u8] {
-        &self.expanded
+        self.inner.as_bytes()
     }
 
     /// A digest of the compressed public key (SHAKE256), which identifies the key.
@@ -172,21 +155,10 @@ pub fn for_each_monomial(pk: &[u8], mut f: impl FnMut(usize, usize, &[u8; M])) {
     }
 }
 
-// Layout helpers.
-
-/// Offset of the coefficients of x_i x_j (i <= j < V) in P1.
-const fn p1_off(i: usize, j: usize) -> usize {
-    M * (i * (2 * V - i + 1) / 2 + (j - i))
-}
-
-/// Offset of the coefficients of x_i x_{V+j} in P2 (relative to the start of P2).
-const fn p2_off(i: usize, j: usize) -> usize {
-    M * (i * O + j)
-}
-
-/// Offset of the coefficients of x_{V+a} x_{V+b} (a <= b) in P3 (relative to the start of P3).
-const fn p3_off(a: usize, b: usize) -> usize {
-    M * (a * (2 * O - a + 1) / 2 + (b - a))
+fn digest<const LEN: usize>(bytes: &[u8]) -> [u8; LEN] {
+    let mut out = [0u8; LEN];
+    Shake256::default().chain(bytes).finalize_xof_into(&mut out);
+    out
 }
 
 #[cfg(test)]
